@@ -1,0 +1,11 @@
+global using Interstellar.Android;
+global using Interstellar.Audio;
+global using Interstellar.Audio.Dsp;
+global using Interstellar.Audio.Routing;
+global using Interstellar.Game;
+global using Interstellar.Game.UI;
+global using Interstellar.Network;
+global using Interstellar.Network.P2P;
+global using Interstellar.Network.Turn;
+global using Interstellar.Patches;
+global using Interstellar.Voice;

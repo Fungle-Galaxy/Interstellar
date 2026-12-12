@@ -6,11 +6,9 @@ internal static class IceConfig
 {
     internal sealed class TurnEntry
     {
-        /// <summary>turn:host:port — plain UDP only (turns: TLS is skipped).</summary>
         public string Url = "";
         public string Username = "";
         public string Credential = "";
-        /// <summary>From the server yml; "" = untagged/global (always eligible).</summary>
         public string Region = "";
     }
 
@@ -20,10 +18,8 @@ internal static class IceConfig
     private static volatile bool _forceRelayOnly;
     private static int _version;
 
-    /// <summary>Bumped on every apply — see the class summary.</summary>
     public static int Version => Volatile.Read(ref _version);
 
-    /// <summary>Server's forceRelayOnly: relay-only for every peer (BCL parity).</summary>
     public static bool ForceRelayOnly => _forceRelayOnly;
 
     public static List<string> StunServers
@@ -36,7 +32,6 @@ internal static class IceConfig
         get { lock (_lock) return new List<TurnEntry>(_turns); }
     }
 
-    /// <summary>Distinct non-empty regions, sorted — the manual picker's options.</summary>
     public static List<string> Regions
     {
         get
@@ -53,8 +48,6 @@ internal static class IceConfig
         }
     }
 
-    /// <summary>Parse a clientPeerConfig payload. Logs counts and regions only —
-    /// usernames and credentials never reach the log.</summary>
     public static void Apply(string json)
     {
         try
@@ -90,8 +83,6 @@ internal static class IceConfig
                             });
                         else if (l.StartsWith("stun:", StringComparison.OrdinalIgnoreCase))
                             stun.Add(l);
-                        // stuns:/turns: are TLS transports this transport cannot
-                        // speak — skipped rather than silently failing later.
                     }
                 }
             }
@@ -123,7 +114,6 @@ internal static class IceConfig
         }
     }
 
-    /// <summary>Socket gone / room torn down — next connect re-applies.</summary>
     public static void Clear()
     {
         lock (_lock)
@@ -141,7 +131,7 @@ internal static class IceConfig
             ? v.GetString() ?? ""
             : "";
     }
-    
+
     private static List<string> ReadUrls(JsonElement s)
     {
         var list = new List<string>();

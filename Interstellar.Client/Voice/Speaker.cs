@@ -17,9 +17,6 @@ public interface ISpeaker
 {
     internal void Initialize(ISpeakerContext speakerContext);
 
-    /// <summary>
-    /// Called when playback ends.
-    /// </summary>
     internal void Close();
 }
 
@@ -47,14 +44,13 @@ public class ManualSpeaker : ISpeaker
         if (!_initialized && !_warnedNull)
         {
             _warnedNull = true;
-            Interstellar.InterstellarPlugin.Logger.LogWarning("[VC:Spk] ManualSpeaker.Read called before Initialize — speaker will be silent.");
+            InterstellarPlugin.Logger.LogWarning("[Spk] not initialized");
         }
-        if(tempArray == null || tempArray.Length < buffer.Count) tempArray = new float[buffer.Count];
+        if (tempArray == null || tempArray.Length < buffer.Count) tempArray = new float[buffer.Count];
         int length = this.speakerContext?.GetEndpoint()?.Read(tempArray, 0, buffer.Count) ?? 0;
-        for(int i = 0; i < buffer.Count; i++) buffer[i] = i < length ? tempArray[i] : 0f;
+        for (int i = 0; i < buffer.Count; i++) buffer[i] = i < length ? tempArray[i] : 0f;
     }
 
-    
     public ManualSpeaker(Action? onClosed)
     {
         this.onClosed = onClosed;
@@ -64,7 +60,7 @@ public class ManualSpeaker : ISpeaker
 public class WindowsSpeaker : ISpeaker
 {
     private WasapiOut? waveOut;
-    
+
     void ISpeaker.Initialize(ISpeakerContext speakerContext)
     {
         if (waveOut == null) throw new InvalidOperationException("Speaker already have been used.");

@@ -1,0 +1,41 @@
+# ── Interstellar TURN (coturn) ────────────────────────────────────────────
+# Copy to turnserver.conf, replace every REPLACE_ME, and keep the file out of
+# version control. The Worker only hands out credentials; this process relays
+# the actual Opus media over UDP.
+
+# Plain UDP TURN only. The desktop client's TURN implementation cannot speak
+# TURN-over-TCP/TLS, so do not advertise those transports to it.
+listening-port=3478
+no-tcp
+fingerprint
+
+# TURN REST API / shared secret. Generate with:
+#   openssl rand -hex 32
+# The same value goes into the Worker as TURN_SECRET (or per-entry `secret`).
+# use-auth-secret implies the long-term credential mechanism internally.
+use-auth-secret
+static-auth-secret=REPLACE_ME
+
+realm=interstellar
+server-name=turn.example.com
+
+# Public IPv4 of this machine (required behind NAT / cloud elastic IP).
+external-ip=REPLACE_WITH_PUBLIC_IP
+
+# Relay port range. Each concurrent relayed peer consumes one port; widen for
+# bigger communities and open the same UDP range in the firewall.
+min-port=49152
+max-port=49300
+
+# Do not expose a TURN CLI or accept multicast relay targets.
+no-cli
+no-multicast-peers
+
+# Reject stale nonces reasonably quickly.
+stale-nonce=600
+
+# Optional per-allocation bandwidth cap (bits per second). Voice is ~96 kbps
+# per speaker; 1 Mbps leaves headroom while limiting abuse.
+# max-bps=1000000
+
+# Optional quotas (see coturn docs): user-quota=12, total-quota=1200.

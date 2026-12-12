@@ -1,8 +1,6 @@
 using System;
-using System.Threading;
 using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
-using Interstellar.Voice;
 using UnityEngine;
 
 namespace Interstellar.Android;
@@ -16,15 +14,19 @@ public class AndroidSpeaker : IDisposable
 
     private AudioSource? _audioSource;
     private AudioClip? _clip;
+    private AudioClip? _silentClip;
     private GameObject? _gameObject;
+
+    private AndroidAudioFilter? _filter;
+    private bool _usingFilter;
+    private float _filterStart;
+    private int _lastFilterCallbacks;
 
     private float[] _callbackScratch = Array.Empty<float>();
 
     private Action<Il2CppStructArray<float>>? _pcmManaged;
     private AudioClip.PCMReaderCallback? _pcmCb;
     private bool _started, _disposed;
-    private float _diagTimer;
-    private int _cbCount, _urCount, _lastCb, _lastUr;
 
     public ManualSpeaker Speaker => _manualSpeaker;
 
@@ -47,24 +49,81 @@ public class AndroidSpeaker : IDisposable
     public void StartPlayback()
     {
         if (_started) return;
-        // Create AudioClip AFTER Initialize so PCM callback never fires before speakerContext is set
-        _pcmManaged = new Action<Il2CppStructArray<float>>(OnPcmRead);
-        _pcmCb = DelegateSupport.ConvertDelegate<AudioClip.PCMReaderCallback>(_pcmManaged);
+
+        if (VoiceConfig.AndroidFilterPlayback && TryStartFilterPlayback())
+        {
+            _started = true;
+            return;
+        }
+        StartUnityPlayback();
+    }
+
+    private bool TryStartFilterPlayback()
+    {
+        try
+        {
+            AndroidAudioFilter.Source = _manualSpeaker;
+            AndroidAudioFilter.ResetCallbacks();
+
+            _silentClip = AudioClip.Create("VC_Silent", SampleRate / 10, Channels, SampleRate, false);
+            _filter = _gameObject!.AddComponent<AndroidAudioFilter>();
+            if (_filter == null)
+            {
+                CleanupFilter();
+                return false;
+            }
+
+            _audioSource!.clip = _silentClip;
+            _audioSource!.loop = true;
+            _audioSource!.Play();
+            _usingFilter = true;
+            _filterStart = Time.unscaledTime;
+            _lastFilterCallbacks = 0;
+            return true;
+        }
+        catch (Exception)
+        {
+            InterstellarPlugin.Logger.LogDebug("[Spk] filter unavailable");
+            CleanupFilter();
+            return false;
+        }
+    }
+
+    private void CleanupFilter()
+    {
+        AndroidAudioFilter.Source = null;
+        _usingFilter = false;
+        if (_audioSource != null)
+        {
+            _audioSource.Stop();
+            _audioSource.clip = null;
+        }
+        if (_silentClip != null)
+        {
+            UnityEngine.Object.Destroy(_silentClip);
+            _silentClip = null;
+        }
+        if (_filter != null)
+        {
+            UnityEngine.Object.Destroy(_filter);
+            _filter = null;
+        }
+    }
+
+    private void StartUnityPlayback()
+    {
+        CleanupFilter();
+        _pcmManaged ??= new Action<Il2CppStructArray<float>>(OnPcmRead);
+        _pcmCb ??= DelegateSupport.ConvertDelegate<AudioClip.PCMReaderCallback>(_pcmManaged);
         if (_pcmCb == null)
             throw new InvalidOperationException("Failed to create IL2CPP PCM reader callback.");
 
-        // Clip length = playout read granularity. The old 250ms clip made every
-        // underrun a quarter-second of silence and pushed ~250ms of scheduling
-        // latency. 40ms keeps callbacks comfortably above the DSP period while
-        // making glitches short and the cushion (120ms) meaningful.
-        _clip = AudioClip.Create("VC_Out", SampleRate / 25, Channels, SampleRate, true, _pcmCb);
+        _clip ??= AudioClip.Create("VC_Out", SampleRate / 10, Channels, SampleRate, true, _pcmCb);
         _audioSource!.clip = _clip;
         _audioSource!.Play();
         _started = true;
     }
 
-    /// <summary>Call early to ensure AudioSource is created and ready
-    /// before the WebSocket connection completes.</summary>
     public void Warmup()
     {
         if (!_started && !_disposed && _gameObject != null)
@@ -77,21 +136,17 @@ public class AndroidSpeaker : IDisposable
     {
         if (!_started || _disposed) return;
 
-        _diagTimer += Time.unscaledDeltaTime;
-        if (_diagTimer > 3f)
+        if (_usingFilter)
         {
-            _diagTimer = 0f;
-            int callbacks = Volatile.Read(ref _cbCount);
-            int underruns = Volatile.Read(ref _urCount);
-            int cb = callbacks - _lastCb;
-            int ur = underruns - _lastUr;
-            _lastCb = callbacks;
-            _lastUr = underruns;
-            // Healthy playback must be silent — only report when audio actually
-            // ran out (this used to print ~20 lines per minute forever).
-            if (ur > 0)
-                InterstellarPlugin.Logger.LogInfo(
-                    $"[VC:AndroidSpk] cb+{cb} ur+{ur} totalUR={underruns}");
+            int callbacks = AndroidAudioFilter.CallbackCount;
+            if (Time.unscaledTime - _filterStart > 1.0f && callbacks == _lastFilterCallbacks)
+            {
+                InterstellarPlugin.Logger.LogWarning("[Spk] filter silent");
+                CleanupFilter();
+                StartUnityPlayback();
+                return;
+            }
+            _lastFilterCallbacks = callbacks;
         }
     }
 
@@ -108,24 +163,22 @@ public class AndroidSpeaker : IDisposable
         }
         catch
         {
-            Interlocked.Increment(ref _urCount);
             Array.Clear(_callbackScratch, 0, _callbackScratch.Length);
         }
 
-        // Android AudioTrack output is significantly quieter than desktop.
-        // 2x gain brings speech to a usable level; Clamp prevents hard clipping.
         const float androidSpeakerGain = 2f;
         for (int i = 0; i < data.Length; i++)
         {
             float sample = _callbackScratch[i] * androidSpeakerGain;
-            data[i] = float.IsFinite(sample) ? Math.Clamp(sample, -1f, 1f) : 0f;
+            data[i] = float.IsFinite(sample)
+                ? AudioPreprocessor.SoftClip(sample)
+                : 0f;
         }
-
-        Interlocked.Increment(ref _cbCount);
     }
 
     public void Stop()
     {
+        CleanupFilter();
         if (_audioSource != null) { _audioSource.Stop(); _audioSource.clip = null; }
         if (_clip != null) { UnityEngine.Object.Destroy(_clip); _clip = null; }
         if (_gameObject != null) { UnityEngine.Object.Destroy(_gameObject); _gameObject = null; }

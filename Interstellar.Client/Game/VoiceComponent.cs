@@ -1,6 +1,6 @@
 using UnityEngine;
 
-namespace Interstellar.Voice;
+namespace Interstellar.Game;
 
 public interface IVoiceComponent
 {

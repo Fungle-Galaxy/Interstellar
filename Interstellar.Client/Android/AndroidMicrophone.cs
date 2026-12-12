@@ -1,5 +1,4 @@
 using System;
-using Interstellar.Voice;
 using UnityEngine;
 
 namespace Interstellar.Android;
@@ -16,17 +15,20 @@ public class AndroidMicrophone : IDisposable
     private const float StartRetryMaxInterval = 10f;
 
     private readonly ManualMicrophone _manualMic;
-    private readonly string _logTag = "[VC:AndroidMic]";
+    private const string LogTag = "[Mic]";
 
     private bool _running;
     private bool _permissionRequested;
     private int _sourceSampleRate = TargetSampleRate;
     private int _sourceFrameSamples = TargetFrameSamples;
 
+    private AndroidDeviceMicrophone? _deviceMic;
+    private bool _usingDevice;
+    private bool _deviceTried;
+
     private float[] _readScratch = new float[MaxScratchSamples];
     private float[] _sourceFrame = new float[TargetFrameSamples];
     private float[] _voiceFrame = new float[TargetFrameSamples];
-    private float[] _pushBuffer = new float[PushChunkSize];
     private float[] _sourceAccum = new float[TargetFrameSamples * 2];
     private int _sourceAccumCount;
 
@@ -40,20 +42,24 @@ public class AndroidMicrophone : IDisposable
 
     private bool _loggedStartSuccess;
 
-    public bool IsRunning => _running && StarlightVoiceNative.IsCaptureRunning();
+    public bool IsRunning => _usingDevice
+        ? _deviceMic?.IsRunning == true
+        : _running && StarlightVoiceNative.IsCaptureRunning();
     public int TotalFramesCaptured => _totalFramesCaptured;
     public int LastAvailableSamples => _lastAvailableSamples;
     public string LastStatus => _lastStatus;
     public int SourceSampleRate => _sourceSampleRate;
     public ManualMicrophone Microphone => _manualMic;
 
+    public bool DeviceAecActive => _usingDevice && _deviceMic?.AecActive == true;
+    public bool DeviceNsActive => _usingDevice && _deviceMic?.NsActive == true;
+    public bool DeviceAgcActive => _usingDevice && _deviceMic?.AgcActive == true;
+
     public AndroidMicrophone()
     {
         _manualMic = new ManualMicrophone();
     }
 
-    /// <summary>Call early to kick off permission request and AudioRecord startup
-    /// before the WebSocket connection completes.</summary>
     public void Warmup()
     {
         EnsureStarted();
@@ -61,6 +67,14 @@ public class AndroidMicrophone : IDisposable
 
     public void Update()
     {
+        if (_usingDevice)
+        {
+            if (!EnsureStarted())
+                return;
+            if (_usingDevice)
+                return;
+        }
+
         if (!EnsureStarted())
             return;
 
@@ -70,7 +84,7 @@ public class AndroidMicrophone : IDisposable
         {
             _lastStatus = $"read error: {read} / {StarlightVoiceNative.GetLastError()}";
             InterstellarPlugin.Logger.LogWarning(
-                $"{_logTag} ReadFloat returned {read}: {StarlightVoiceNative.GetLastError()}");
+                $"{LogTag} read {read}: {StarlightVoiceNative.GetLastError()}");
             return;
         }
 
@@ -96,19 +110,7 @@ public class AndroidMicrophone : IDisposable
         while (offset < totalRead)
         {
             int chunk = Math.Min(PushChunkSize, totalRead - offset);
-            Array.Copy(_readScratch, offset, _pushBuffer, 0, chunk);
-
-            if (chunk < PushChunkSize)
-            {
-                float[] smallChunk = new float[chunk];
-                Array.Copy(_pushBuffer, 0, smallChunk, 0, chunk);
-                _manualMic.PushAudioData(smallChunk);
-            }
-            else
-            {
-                _manualMic.PushAudioData(_pushBuffer);
-            }
-
+            _manualMic.PushAudioData(_readScratch, offset, chunk);
             offset += chunk;
             _totalFramesCaptured++;
         }
@@ -125,7 +127,7 @@ public class AndroidMicrophone : IDisposable
         {
             int overflow = totalRead - toCopy;
             InterstellarPlugin.Logger.LogWarning(
-                $"{_logTag} Accumulator overflow, dropping {overflow} samples.");
+                $"{LogTag} overflow {overflow}");
             Array.Copy(_sourceAccum, overflow, _sourceAccum, 0, _sourceAccumCount - overflow);
             _sourceAccumCount -= overflow;
             Array.Copy(_readScratch, toCopy, _sourceAccum, _sourceAccumCount, overflow);
@@ -136,7 +138,7 @@ public class AndroidMicrophone : IDisposable
         {
             Array.Copy(_sourceAccum, 0, _sourceFrame, 0, _sourceFrameSamples);
             ResampleTo48kHz(_sourceFrame, _sourceFrameSamples);
-            _manualMic.PushAudioData(_voiceFrame);
+            _manualMic.PushAudioData(_voiceFrame, 0, TargetFrameSamples);
             _totalFramesCaptured++;
 
             int remaining = _sourceAccumCount - _sourceFrameSamples;
@@ -148,28 +150,47 @@ public class AndroidMicrophone : IDisposable
 
     public void Dispose()
     {
-        if (!_running) return;
+        StopDevice();
 
-        StarlightVoiceNative.StopCapture();
+        if (_running)
+        {
+            try { StarlightVoiceNative.StopCapture(); } catch { }
+        }
         _running = false;
+        _deviceTried = false;
         _loggedStartSuccess = false;
         _startRetryCount = 0;
         _sourceAccumCount = 0;
         _lastStatus = "stopped";
     }
 
+    private void StopDevice()
+    {
+        try { _deviceMic?.Dispose(); } catch { }
+        _deviceMic = null;
+        _usingDevice = false;
+    }
+
     private bool EnsureStarted()
     {
+        if (_usingDevice)
+        {
+            if (_deviceMic != null && _deviceMic.IsRunning)
+                return true;
+
+            InterstellarPlugin.Logger.LogWarning($"{LogTag} device stopped");
+            StopDevice();
+            _deviceTried = true;
+            _running = false;
+        }
+
         if (_running && StarlightVoiceNative.IsCaptureRunning())
             return true;
 
         if (!StarlightVoiceNative.HasRecordAudioPermission())
         {
             if (!_permissionRequested)
-            {
                 _permissionRequested = true;
-                InterstellarPlugin.Logger.LogInfo($"{_logTag} Requesting mic permission.");
-            }
 
             float now = Time.unscaledTime;
             if (now < _nextPermissionCheckTime)
@@ -182,6 +203,31 @@ public class AndroidMicrophone : IDisposable
             _nextPermissionCheckTime = now + PermissionRetryInterval;
             _lastStatus = "requesting microphone permission";
             return false;
+        }
+
+        if (!_deviceTried)
+        {
+            _deviceTried = true;
+            if (VoiceConfig.AndroidDeviceAudio)
+            {
+                var device = new AndroidDeviceMicrophone();
+                if (device.TryStart(_manualMic, TargetSampleRate, PushChunkSize * 2))
+                {
+                    _deviceMic = device;
+                    _usingDevice = true;
+                    _sourceSampleRate = TargetSampleRate;
+                    _running = true;
+                    _permissionRequested = true;
+                    _startRetryCount = 0;
+                    _lastStatus = "device AudioRecord";
+                    InterstellarPlugin.Logger.LogInfo(
+                        $"{LogTag} device aec={device.AecActive} ns={device.NsActive} agc={device.AgcActive}");
+                    return true;
+                }
+
+                device.Dispose();
+                InterstellarPlugin.Logger.LogDebug($"{LogTag} device unavailable");
+            }
         }
 
         float now2 = Time.unscaledTime;
@@ -197,7 +243,7 @@ public class AndroidMicrophone : IDisposable
         {
             _lastStatus = $"start failed: {result}, {StarlightVoiceNative.GetLastError()}";
             InterstellarPlugin.Logger.LogWarning(
-                $"{_logTag} StartCapture returned {result}: {StarlightVoiceNative.GetLastError()}");
+                $"{LogTag} start {result}: {StarlightVoiceNative.GetLastError()}");
 
             _startRetryCount++;
             float delay = Math.Min(
@@ -218,8 +264,7 @@ public class AndroidMicrophone : IDisposable
         if (!_loggedStartSuccess)
         {
             InterstellarPlugin.Logger.LogInfo(
-                $"{_logTag} AudioRecord started: {_sourceSampleRate} Hz, " +
-                $"buffer={StarlightVoiceNative.GetBufferFrames()} frames.");
+                $"{LogTag} capture {_sourceSampleRate}Hz buf={StarlightVoiceNative.GetBufferFrames()}");
             _loggedStartSuccess = true;
         }
 

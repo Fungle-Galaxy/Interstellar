@@ -1,0 +1,15 @@
+# Minimal coturn deployment (Linux host networking).
+#
+#   cp turnserver.conf.example turnserver.conf
+#   # edit turnserver.conf (secret, external-ip, ports)
+#   docker compose up -d
+#
+# Open UDP 3478 and the relay range in the host firewall / cloud security group.
+services:
+  coturn:
+    image: coturn/coturn:4.6.3
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/turnserver.conf:ro
+    command: ["-c", "/etc/turnserver.conf"]

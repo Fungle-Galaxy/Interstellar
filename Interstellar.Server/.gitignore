@@ -1,0 +1,16 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.*
+!.env.example
+!.dev.vars.example
+dist/
+coverage/
+.pnpm-store/
+pnpm-debug.log*
+*.log
+*.zip
+*.apk
+coturn/turnserver.conf
+!coturn/turnserver.conf.example

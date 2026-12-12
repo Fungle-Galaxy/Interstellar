@@ -2,12 +2,6 @@ using System;
 
 namespace Interstellar.Network;
 
-// Voice-server connect state, published for the HUD chip.
-//
-// Entering a room starts the 3-attempt connect loop. Each failure parks for
-// RetryDelayMs (the chip counts it down) before the next try; the third
-// failure is terminal for that room. Written from the connection thread,
-// read from the Unity main thread.
 public static class VoiceConnStatus
 {
     public enum Phase : byte { Idle, Connecting, Connected, Retrying, Failed }
@@ -18,7 +12,6 @@ public static class VoiceConnStatus
     private static readonly object _lock = new();
     private static Phase _phase = Phase.Idle;
     private static int _attempt;
-    // TickCount64 when the next attempt starts; 0 = not waiting.
     private static long _retryAtTick;
 
     public static void SetConnecting(int attempt)

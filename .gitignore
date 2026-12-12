@@ -362,3 +362,60 @@ tools
 
 Among Us/*.*
 Among Us/*/*
+
+# ── Interstellar: build artifacts, generated files and local secrets ──
+# .NET / C# build output and IDE caches
+**/[Bb]in/
+**/[Oo]bj/
+**/TestResults/
+**/artifacts/
+**/.dotnet/
+**/.tmp/
+**/.vs/
+**/.idea/
+**/.vscode/
+**/*.user
+**/*.suo
+**/*.userprefs
+
+# Plugin release artifacts and embedded dependencies
+**/Libs/
+**/Libs.zip
+**/*.dll
+**/*.pdb
+**/*.nupkg
+**/*.snupkg
+**/*.zip
+**/*.apk
+
+# Cloudflare / Node server output and local state
+**/node_modules/
+**/.wrangler/
+**/dist/
+**/coverage/
+**/.pnpm-store/
+**/pnpm-debug.log*
+
+# Secrets and local deployment overrides
+**/.dev.vars
+**/.env
+**/.env.*
+!**/.env.example
+!**/.dev.vars.example
+**/secrets/
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.p12
+**/*.snk
+**/turnserver.conf
+!**/turnserver.conf.example
+
+# Local game data, settings and logs
+**/BepInEx/
+**/com.interstellar.voice.cfg
+**/settings.amogus
+**/player.amogus
+**/*.log
+**/*.dmp
+**/*.bak

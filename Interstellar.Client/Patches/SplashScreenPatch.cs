@@ -4,16 +4,11 @@ using BepInEx.Unity.IL2CPP.Utils.Collections;
 using HarmonyLib;
 using TMPro;
 using UnityEngine;
-using static Interstellar.Voice.TranslationHelper;
+using static Interstellar.Game.Localization;
 using Object = UnityEngine.Object;
 
-namespace Interstellar;
+namespace Interstellar.Patches;
 
-/// <summary>
-///     Shows the Interstellar Voice Chat logo as a transition animation
-///     when the main menu first loads. Runs AFTER COG's splash screen
-///     (if present), avoiding any Harmony conflicts.
-/// </summary>
 [HarmonyPatch(typeof(MainMenuManager), nameof(MainMenuManager.Start))]
 public static class SplashScreenPatch
 {
@@ -52,7 +47,7 @@ public static class SplashScreenPatch
         }
         catch (Exception e)
         {
-            InterstellarPlugin.Logger.LogError($"[VC] Failed to load logo sprite: {e}");
+            InterstellarPlugin.Logger.LogError("[VC] logo: " + e.Message);
             return null!;
         }
     }
@@ -62,7 +57,7 @@ public static class SplashScreenPatch
         var cam = Camera.main;
         if (cam == null)
         {
-            InterstellarPlugin.Logger.LogWarning("[VC] No main camera for splash screen.");
+            InterstellarPlugin.Logger.LogWarning("[VC] splash: no camera");
             yield break;
         }
 
@@ -99,15 +94,14 @@ public static class SplashScreenPatch
         textGo.transform.localRotation = Quaternion.identity;
 
         var textTmp = textGo.AddComponent<TextMeshPro>();
-        textTmp.text = Get("vc.splash.title", "Interstellar Voice Chat") + $" v{InterstellarPlugin.PluginVersion}" + "\n<size=70%>"
-            + Get("vc.splash.madeBy", "Made by") + " <color=#8A2BE2>Fungle-Galaxy</color>";
+        textTmp.text = Get("vc.splash.title") + $" v{InterstellarPlugin.PluginVersion}" + "\n<size=70%>"
+            + Get("vc.splash.madeBy") + " <color=#8A2BE2>Fungle-Galaxy</color>";
         textTmp.fontSize = 2.5f;
         textTmp.fontStyle = FontStyles.Bold;
         textTmp.alignment = TextAlignmentOptions.Center;
         textTmp.color = new Color(1f, 1f, 1f, 0f);
         textTmp.sortingOrder = 32767;
 
-        // Fade in (0.5s)
         const float fadeInDuration = 0.5f;
         var elapsed = 0f;
         while (elapsed < fadeInDuration)
@@ -124,10 +118,8 @@ public static class SplashScreenPatch
         logoSr.color = Color.white;
         textTmp.color = new Color(1f, 1f, 1f, 0.7f);
 
-        // Hold (1.5s)
         yield return new WaitForSeconds(1.5f);
 
-        // Fade out (1.0s)
         const float fadeOutDuration = 1.0f;
         elapsed = 0f;
         var startBg = bgSr.color;

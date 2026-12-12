@@ -1,14 +1,9 @@
 using HarmonyLib;
 using System.Globalization;
 using UnityEngine;
-using Interstellar.Voice;
 
-namespace Interstellar;
+namespace Interstellar.Patches;
 
-/// <summary>
-/// Adds a "Buy Me a Coffee" button on the main menu,
-/// styled like TOR's Discord button, positioned directly above it.
-/// </summary>
 [HarmonyPatch(typeof(MainMenuManager), nameof(MainMenuManager.Awake))]
 public static class MainMenuCoffeeButtonPatch
 {
@@ -31,7 +26,7 @@ public static class MainMenuCoffeeButtonPatch
     public static void Postfix(MainMenuManager __instance)
     {
         if (_coffeeSprite == null)
-            _coffeeSprite = InterstellarHudState.LoadSpriteFromResources("Interstellar.Resources.CoffeeButton.png", 100f);
+            _coffeeSprite = HudState.LoadSpriteFromResources("Interstellar.Resources.CoffeeButton.png", 100f);
         if (_coffeeSprite == null) return;
 
         var go = new GameObject("CoffeeButton");
@@ -56,10 +51,6 @@ public static class MainMenuCoffeeButtonPatch
             var url = IsChinese()
                 ? "https://amongusclub.cn/archives/co-fi"
                 : "https://ko-fi.com/fangkuaiya";
-            // Application.OpenURL is unreliable in-game (silently no-ops on some
-            // platforms/builds, especially Android). The game's own Constants.OpenUrl
-            // is what the base game uses for its external link buttons and reliably
-            // opens the link in the system/external browser.
             Constants.OpenURL(url);
         }));
         button.OnMouseOver = new UnityEngine.Events.UnityEvent();
@@ -67,7 +58,6 @@ public static class MainMenuCoffeeButtonPatch
         button.OnMouseOut = new UnityEngine.Events.UnityEvent();
         button.OnMouseOut.AddListener((System.Action)(() => sr.color = Color.white));
 
-        // Collider for click detection
         var col = go.AddComponent<CircleCollider2D>();
         col.radius = 0.25f;
     }

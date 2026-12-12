@@ -6,9 +6,6 @@ namespace Interstellar.Network;
 public enum WebSocketState { None, Connecting, Open, CloseSent, CloseReceived, Closed }
 public enum WebSocketMessageType { Text, Binary, Close }
 
-/// <summary>
-/// Thin wrapper around the .NET WebSocket client to keep the socket.io transport reliable.
-/// </summary>
 internal sealed class WebSocket : IDisposable
 {
     private readonly ClientWebSocket _inner;
@@ -25,8 +22,6 @@ internal sealed class WebSocket : IDisposable
         _token = token;
         _inner = new ClientWebSocket();
         _inner.Options.SetRequestHeader("Origin", _origin);
-        // Hard-coded to the official BetterCrewLink client version so the
-        // voice server does not reject this connection as an unknown client.
         _inner.Options.SetRequestHeader("User-Agent", "BetterCrewLink/3.1.4 (win32)");
     }
 
@@ -82,11 +77,6 @@ internal sealed class WebSocket : IDisposable
         State = WebSocketState.Closed;
     }
 
-    /// <summary>
-    /// Force-aborts the socket from another thread (receive watchdog).
-    /// Unblocks any pending ReceiveAsync with an exception so the read
-    /// loop exits and the connect loop can retry.
-    /// </summary>
     public void Abort()
     {
         State = WebSocketState.Closed;

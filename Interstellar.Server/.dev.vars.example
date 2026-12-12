@@ -1,0 +1,22 @@
+# Copy to .dev.vars for `wrangler dev` (never commit the real file).
+
+# ── coturn (recommended for self-hosting) ─────────────────────────────
+# Shared secret from `static-auth-secret` in turnserver.conf.
+TURN_SECRET=replace-with-a-long-random-string
+
+# JSON array. `secret` is optional per entry (falls back to TURN_SECRET).
+# Only UDP `turn:` URLs are used by the client; turns:/transport=tcp are dropped.
+TURN_SERVERS=[{"urls":"turn:turn.example.com:3478?transport=udp","region":"cn","secret":"replace-with-a-long-random-string"}]
+
+# ── Cloudflare Realtime TURN (optional, managed relay) ────────────────
+# CF_TURN_KEY_ID=
+# CF_TURN_KEY_SECRET=
+
+# ── HTTP API ──────────────────────────────────────────────────────────
+# When set, GET /api/ice requires `Authorization: Bearer <token>`.
+# When empty, the endpoint is disabled (404) — the WebSocket path still works.
+API_TOKEN=
+
+FORCE_RELAY_ONLY=false
+TURN_TTL_SECONDS=43200
+MAX_ROOM_MEMBERS=20

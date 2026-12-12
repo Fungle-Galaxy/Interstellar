@@ -2,11 +2,8 @@ using BepInEx.Configuration;
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace Interstellar.Voice;
+namespace Interstellar.Game;
 
-/// <summary>Modifier half of a rebindable hotkey chord. Each bit is a key *class*
-/// (either side of Ctrl counts), so a chord captured with LeftCtrl still fires on
-/// RightCtrl — the way every OS shortcut list works.</summary>
 [System.Flags]
 public enum VoiceChordMods
 {
@@ -17,82 +14,61 @@ public enum VoiceChordMods
     Cmd = 8,
 }
 
-/// <summary>The five rebindable actions, each backed by one VoiceChat.Keybinds entry.</summary>
 public enum VoiceChord
 {
     SettingsPanel,
-    PublicLobby,
     PlayerVolume,
     CycleMic,
     ToggleSpeaker,
 }
 
-/// <summary>
-/// BCL-compatible voice chat configuration.
-/// Settings structure mirrors the BetterCrewLink independent client.
-/// </summary>
 public static class VoiceConfig
 {
-    public static VoiceRoomSettings SyncedRoomSettings { get; } = new();
+    public static RoomSettings SyncedRoomSettings { get; } = new();
 
-    /// <summary>Fired when synced room settings change (received from host via voice server).</summary>
-    public static Action<VoiceRoomSettings>? OnSyncedSettingsChanged;
+    public static Action<RoomSettings>? OnSyncedSettingsChanged;
 
-    // ── Server ────────────────────────────────────────────
-    /// <summary>The one voice server — BCL mode: the client no longer offers a
-    /// server switch, so every dialer, publisher and HUD reads the same URL.</summary>
-    public const string ForcedServerUrl = "https://bcl.server.amongusclub.cn";
+    public const string DefaultServerUrl = "https://interstellar.fungle.top";
 
-    public static string GetActiveServerURL() => ForcedServerUrl;
+    public static string GetActiveServerURL()
+    {
+        var configured = _serverUrl?.Value?.Trim();
+        if (string.IsNullOrWhiteSpace(configured)) return DefaultServerUrl;
+        if (!configured.Contains("://", StringComparison.Ordinal))
+            configured = "https://" + configured;
+        if (configured.StartsWith("wss://", StringComparison.OrdinalIgnoreCase))
+            configured = "https://" + configured[6..];
+        else if (configured.StartsWith("ws://", StringComparison.OrdinalIgnoreCase))
+            configured = "http://" + configured[5..];
+        return configured.TrimEnd('/');
+    }
 
     public static bool IsBeijingServer => GetActiveServerURL().Contains("bcl.server.amongusclub.cn");
 
     public static string GetServerLocationName(string? url)
     {
         if (string.IsNullOrEmpty(url)) return "Unknown";
+        if (url.Contains("interstellar.fungle.top")) return "Interstellar";
         if (url.Contains("bcl-na.server.amongusclub.cn")) return "NA (US)";
         if (url.Contains("bcl.server.amongusclub.cn")) return "Beijing";
         if (url.Contains("bettercrewl.ink")) return "Official";
         return url.Length > 25 ? url[..25] + "..." : url;
     }
 
-    // ── P2P ─────────────────────────────────────────────────
-    /// <summary>
-    /// Comma-separated STUN list used to discover the public (server-reflexive)
-    /// address for hole punching. Whichever server answers first provides the
-    /// candidate — a pile of them is used because some are unreachable from any
-    /// given network.
-    ///
-    /// Deliberately config-file only: it never appears in the settings panel, so a
-    /// private/on-prem STUN endpoint can be dropped into the local cfg without it
-    /// ever ending up in a repository.
-    /// </summary>
     public static string P2PStunServers => _p2pStun?.Value ?? DefaultStunServers;
 
-    /// <summary>NAT fix (BCL's natFix): skip hole punching and relay every peer
-    /// through TURN from the start. Default off — the automatic TURN fallback
-    /// already rescues failed punches, and forcing relay makes every voice take
-    /// the long way. The server's forceRelayOnly has the same effect and is not
-    /// overridable (it arrives per connect in clientPeerConfig).</summary>
     public static bool NatFix
     {
         get => _natFix?.Value ?? false;
         set { if (_natFix != null) _natFix.Value = value; }
     }
 
-    /// <summary>Manual TURN region ("" = the stepper's Auto option: race every
-    /// relay the server sent and keep the lowest-latency one). Options come
-    /// from the region tags in the server's config.</summary>
     public static string TurnRegion
     {
         get => _turnRegion?.Value ?? "";
         set { if (_turnRegion != null) _turnRegion.Value = value; }
     }
 
-    /// <summary>Optional local TURN override. All three default to empty: by
-    /// default every credential arrives with clientPeerConfig and nothing
-    /// sensitive exists in this file. A non-empty URL pins TURN to that server
-    /// regardless of region or latency (escape hatch for a private relay).</summary>
     public static string TurnOverrideUrl => _turnOverrideUrl?.Value ?? "";
     public static string TurnOverrideUsername => _turnOverrideUser?.Value ?? "";
     public static string TurnOverrideCredential => _turnOverridePass?.Value ?? "";
@@ -113,11 +89,9 @@ public static class VoiceConfig
         "stun:stun.ideasip.com:3478," +
         "stun:stun.sonetel.net:3478";
 
-    // ── Audio devices ──────────────────────────────────────
     public static string MicrophoneDevice => _mic?.Value ?? "";
     public static string SpeakerDevice => _speaker?.Value ?? "";
 
-    // ── Volume ─────────────────────────────────────────────
     public static float MasterVolume
     {
         get { float v = _masterVol?.Value ?? 1f; return float.IsFinite(v) ? Math.Clamp(v, 0.1f, 3f) : 1f; }
@@ -129,45 +103,36 @@ public static class VoiceConfig
         set { if (_micVol != null && float.IsFinite(value)) _micVol.Value = value; }
     }
 
-    // ── UI ─────────────────────────────────────────────────
-    /// <summary>Scale multiplier for the bottom-left mic/speaker buttons, background
-    /// plate included: 1 is the stock size, 0.5 half, 2 double.</summary>
     public static float HotkeyButtonScale
     {
         get { float v = _hotkeyBtnScale?.Value ?? 1f; return float.IsFinite(v) ? Math.Clamp(v, 0.5f, 2f) : 1f; }
         set { if (_hotkeyBtnScale != null && float.IsFinite(value)) _hotkeyBtnScale.Value = value; }
     }
 
-    /// <summary>How far the mic/speaker button plate rides above the bottom-left
-    /// corner, in canvas px. Default 335 centres the plate vertically on a
-    /// 1080-high canvas (the slider's midpoint); the runtime clamps the top of
-    /// the range so the plate can never leave the screen at any button scale.</summary>
     public static float HotkeyButtonOffset
     {
         get { float v = _hotkeyBtnOffset?.Value ?? 335f; return float.IsFinite(v) ? Math.Clamp(v, 0f, 670f) : 335f; }
         set { if (_hotkeyBtnOffset != null && float.IsFinite(value)) _hotkeyBtnOffset.Value = value; }
     }
 
-    /// <summary>Where the speaking-player highlight is drawn. 0 = Name (mic icon
-    /// next to each player's name — the classic look); 1..4 = a Perfect-Comms
-    /// style speaking strip at the Left / Right / Top / Bottom screen edge.</summary>
     public static int SpeakDisplayPos
     {
         get { int v = _speakDisplayPos?.Value ?? 0; return v < 0 || v > 4 ? 0 : v; }
         set { if (_speakDisplayPos != null) _speakDisplayPos.Value = Mathf.Clamp(value, 0, 4); }
     }
 
-    /// <summary>Steady-state speaker playout cushion in ms — how much audio the
-    /// jitter buffer collects before playback starts (it grows on jitter and
-    /// shrinks back when the link calms). Applies live and on the next room
-    /// join. Replaces the old fixed 120ms desktop / 160ms Android pair.</summary>
+    private const int DefaultSpeakerBufferMs = 120;
+
     public static int SpeakerBufferMs
     {
-        get { int v = _speakerBufferMs?.Value ?? 120; return v < 40 || v > 400 ? 120 : v; }
+        get
+        {
+            int value = _speakerBufferMs?.Value ?? DefaultSpeakerBufferMs;
+            return value < 40 || value > 400 ? DefaultSpeakerBufferMs : value;
+        }
         set { if (_speakerBufferMs != null) _speakerBufferMs.Value = Mathf.Clamp(value, 40, 400); }
     }
 
-    // ── Audio processing ───────────────────────────────────
     public static bool NoiseSuppression
     {
         get => _noiseSuppression?.Value ?? true;
@@ -179,14 +144,30 @@ public static class VoiceConfig
         set { if (_echoCancellation != null) _echoCancellation.Value = value; }
     }
 
-    // ── VAD ────────────────────────────────────────────────
     public static bool VADEnabled
     {
         get => _vadEnabled?.Value ?? true;
         set { if (_vadEnabled != null) _vadEnabled.Value = value; }
     }
 
-    // ── Host room settings (synced via server when host) ───
+    public static bool AndroidDeviceAudio
+    {
+        get => _androidDeviceAudio?.Value ?? true;
+        set { if (_androidDeviceAudio != null) _androidDeviceAudio.Value = value; }
+    }
+
+    public static bool AndroidDeviceAgc
+    {
+        get => _androidDeviceAgc?.Value ?? true;
+        set { if (_androidDeviceAgc != null) _androidDeviceAgc.Value = value; }
+    }
+
+    public static bool AndroidFilterPlayback
+    {
+        get => _androidFilterPlayback?.Value ?? false;
+        set { if (_androidFilterPlayback != null) _androidFilterPlayback.Value = value; }
+    }
+
     public static float HostMaxChatDistance
     {
         get => Math.Clamp(_hostMaxDist?.Value ?? 6f, 1.5f, 20f);
@@ -248,28 +229,6 @@ public static class VoiceConfig
         set { if (_hostMeetingOnly != null) _hostMeetingOnly.Value = value; }
     }
 
-    // ── Public lobby ───────────────────────────────────────
-    public static bool PublicLobbyEnabled
-    {
-        get => _publicLobby?.Value ?? false;
-        set { if (_publicLobby != null) _publicLobby.Value = value; }
-    }
-    public static string PublicLobbyTitle
-    {
-        get => _publicTitle?.Value ?? "";
-        set { if (_publicTitle != null) _publicTitle.Value = value; }
-    }
-    public static string PublicLobbyLanguage
-    {
-        get => _publicLang?.Value ?? "en";
-        set { if (_publicLang != null) _publicLang.Value = value; }
-    }
-
-    // ── Per-player volume (0%-200%, remembered by player name) ─
-    // In-memory cache is the source of truth during play; mirrored to a
-    // single serialized config entry so it survives between sessions.
-    // All access is guarded by PlayerStateLock: the WebSocket receive
-    // thread reads these (profile updates) while the UI thread writes.
     public static readonly Dictionary<string, float> PlayerVolumes = new();
     private static readonly object PlayerStateLock = new();
     private static bool _volumesDirty;
@@ -290,15 +249,8 @@ public static class VoiceConfig
             PlayerVolumes[playerName] = Math.Clamp(volume, 0f, 2f);
             _volumesDirty = true;
         }
-        // The config file itself is written by FlushPending() (at most once
-        // per frame) — a slider drag used to trigger a full config-file
-        // rewrite on every tick.
     }
 
-    /// <summary>
-    /// Writes pending per-player volume changes to the config file.
-    /// Called once per frame from VCManager.Update.
-    /// </summary>
     public static void FlushPending()
     {
         bool vol;
@@ -318,7 +270,7 @@ public static class VoiceConfig
         {
             foreach (var kv in PlayerVolumes)
             {
-                if (Math.Abs(kv.Value - 1f) < 0.005f) continue; // skip defaults, keep the entry small
+                if (Math.Abs(kv.Value - 1f) < 0.005f) continue;
                 if (string.IsNullOrEmpty(kv.Key)) continue;
                 if (sb.Length > 0) sb.Append(';');
                 sb.Append(kv.Key.Replace(';', '_').Replace('=', '_'));
@@ -351,11 +303,6 @@ public static class VoiceConfig
         }
     }
 
-    // ── Auto volume (one global switch, on the player-volume page) ────
-    // When on, VCPlayer auto-levels every client's output volume every
-    // frame instead of using the fixed PlayerVolumes value, and the panel
-    // shows the sliders as read-only. The legacy per-player set below is
-    // read once at startup purely to seed this switch's default.
     public static bool AutoVolume
     {
         get => _autoVolumeEnabled?.Value ?? false;
@@ -376,45 +323,27 @@ public static class VoiceConfig
         }
     }
 
-    // ── Keybinds ───────────────────────────────────────────
-    // Persisted as a chord string: a bare KeyCode ("F1") or modifiers joined with '+'
-    // ("LeftControl+M"). Legacy single-key values parse unchanged, and every hotkey
-    // reader polls the whole chord through ChordDown — so a binding only fires when all
-    // of the modifiers it was captured with are held, and a cleared binding never fires.
-    /// <summary>Opens the voice settings panel.</summary>
     public static KeyCode SettingsKey
     {
         get => ReadKey(_settingsKey, KeyCode.F11);
         set => WriteKey(_settingsKey, value);
     }
-    /// <summary>Opens the public lobby window.</summary>
-    public static KeyCode PublicLobbyKey
-    {
-        get => ReadKey(_publicLobbyKey, KeyCode.F2);
-        set => WriteKey(_publicLobbyKey, value);
-    }
-    /// <summary>Opens the per-player volume window.</summary>
     public static KeyCode PlayerVolumeKey
     {
         get => ReadKey(_playerVolumeKey, KeyCode.F3);
         set => WriteKey(_playerVolumeKey, value);
     }
-    /// <summary>Cycles the microphone mute state (and the impostor radio channel).</summary>
     public static KeyCode CycleMicKey
     {
         get => ReadKey(_cycleMicKey, KeyCode.M);
         set => WriteKey(_cycleMicKey, value);
     }
-    /// <summary>Mutes and unmutes everything you hear.</summary>
     public static KeyCode ToggleSpeakerKey
     {
         get => ReadKey(_toggleSpeakerKey, KeyCode.N);
         set => WriteKey(_toggleSpeakerKey, value);
     }
 
-    /// <summary>True on the frame the binding's key goes down with every modifier of its
-    /// chord held. All five hotkey readers go through here, once per frame each, so the
-    /// parsed chord is cached and only re-parsed when the cfg value actually differs.</summary>
     public static bool ChordDown(VoiceChord which)
     {
         int i = (int)which;
@@ -434,16 +363,12 @@ public static class VoiceConfig
         return ModsHeld(_chordMods[i]) && UnityEngine.Input.GetKeyDown(_chordKey[i]);
     }
 
-    /// <summary>Stored chord exactly as written in cfg, e.g. <c>LeftControl+M</c>. An
-    /// entry that was never written reports the shipped default instead of nothing.</summary>
     public static string GetChord(VoiceChord which)
     {
         var raw = EntryFor(which)?.Value;
         return string.IsNullOrWhiteSpace(raw) ? FallbackFor(which).ToString() : raw;
     }
 
-    /// <summary>Writes a chord (modifiers first, then the key). The cache invalidates
-    /// itself on the next read by comparing the raw cfg value.</summary>
     public static void SetChord(VoiceChord which, string chord)
     {
         var e = EntryFor(which);
@@ -451,13 +376,11 @@ public static class VoiceConfig
         e.Value = string.IsNullOrWhiteSpace(chord) ? KeyCode.None.ToString() : chord.Trim();
     }
 
-    /// <summary>Unbinds an action: no key, no modifiers, no accidental firing.</summary>
     public static void ClearChord(VoiceChord which) => SetChord(which, KeyCode.None.ToString());
 
     private static ConfigEntry<string>? EntryFor(VoiceChord which) => which switch
     {
         VoiceChord.SettingsPanel => _settingsKey,
-        VoiceChord.PublicLobby => _publicLobbyKey,
         VoiceChord.PlayerVolume => _playerVolumeKey,
         VoiceChord.CycleMic => _cycleMicKey,
         VoiceChord.ToggleSpeaker => _toggleSpeakerKey,
@@ -467,17 +390,12 @@ public static class VoiceConfig
     private static KeyCode FallbackFor(VoiceChord which) => which switch
     {
         VoiceChord.SettingsPanel => KeyCode.F11,
-        VoiceChord.PublicLobby => KeyCode.F2,
         VoiceChord.PlayerVolume => KeyCode.F3,
         VoiceChord.CycleMic => KeyCode.M,
         VoiceChord.ToggleSpeaker => KeyCode.N,
         _ => KeyCode.None,
     };
 
-    /// <summary>Splits <c>LeftControl+M</c> into the key that must be pressed and the
-    /// modifier classes that must be held. Junk tokens from a hand-edited cfg are
-    /// ignored; an entry that holds nothing parseable falls back to the default; and a
-    /// lone modifier ("LeftControl") counts as the key itself rather than a requirement.</summary>
     private static void ParseChord(string? raw, KeyCode fallback, out KeyCode key, out VoiceChordMods mods)
     {
         key = fallback;
@@ -505,10 +423,6 @@ public static class VoiceConfig
         else if (sawAny) { key = lastAny; mods &= ~ModOf(lastAny); }
     }
 
-    /// <summary>The modifier class a KeyCode belongs to (Ctrl/Shift/Alt/Cmd), or None.
-    /// Public because the rebind row folds held modifiers into the chord it writes, and
-    /// needs this to keep a modifier-bound-as-key from also demanding itself as a hold.
-    /// </summary>
     public static VoiceChordMods ModOf(KeyCode k)
     {
         if (k == KeyCode.LeftControl || k == KeyCode.RightControl) return VoiceChordMods.Ctrl;
@@ -519,9 +433,6 @@ public static class VoiceConfig
         return VoiceChordMods.None;
     }
 
-    /// <summary>Modifier classes held on this very frame — the rebind row captures these
-    /// into the chord it persists, so pressing Ctrl+M writes <c>LeftControl+M</c> and the
-    /// binding only ever fires with Ctrl down. Left/right of the same class count once.</summary>
     public static VoiceChordMods HeldMods()
     {
         var mods = VoiceChordMods.None;
@@ -558,29 +469,22 @@ public static class VoiceConfig
         return true;
     }
 
-    /// <summary>Resolves a stored chord to its main key for the legacy KeyCode-shaped
-    /// properties; anything unparseable (or not written yet) falls back to the shipped
-    /// default so a hand-edited cfg can never leave a window without a key to open it.</summary>
     private static KeyCode ReadKey(ConfigEntry<string>? entry, KeyCode fallback)
     {
         ParseChord(entry?.Value, fallback, out var key, out _);
         return key;
     }
 
-    /// <summary>Legacy single-key write: keeps the key and drops any modifiers. The
-    /// rebind row writes full chords through <see cref="SetChord"/> instead.</summary>
     private static void WriteKey(ConfigEntry<string>? entry, KeyCode key)
     {
         if (entry != null) entry.Value = key.ToString();
     }
 
-    // Parsed chord cache, indexed by VoiceChord (raw-value compare invalidates it).
-    private static readonly string?[] _chordRaw = new string?[5];
-    private static readonly KeyCode[] _chordKey = new KeyCode[5];
-    private static readonly VoiceChordMods[] _chordMods = new VoiceChordMods[5];
-    private static readonly bool[] _chordKnown = new bool[5];
+    private static readonly string?[] _chordRaw = new string?[4];
+    private static readonly KeyCode[] _chordKey = new KeyCode[4];
+    private static readonly VoiceChordMods[] _chordMods = new VoiceChordMods[4];
+    private static readonly bool[] _chordKnown = new bool[4];
 
-    // ── Device caches ──────────────────────────────────────
     public static List<string> MicrophoneDevices { get; } = new();
     public static List<string> SpeakerDevices { get; } = new();
     public static bool DeviceSelectionSupported =>
@@ -592,29 +496,25 @@ public static class VoiceConfig
     private static ConfigEntry<float>? _hotkeyBtnOffset;
     private static ConfigEntry<int>? _speakDisplayPos;
     private static ConfigEntry<int>? _speakerBufferMs;
+    private static ConfigEntry<bool>? _speakerBufferMigrated;
     private static ConfigEntry<bool>? _noiseSuppression, _echoCancellation;
     private static ConfigEntry<bool>? _vadEnabled;
+    private static ConfigEntry<bool>? _androidDeviceAudio, _androidDeviceAgc, _androidFilterPlayback, _androidFilterMigrated;
     private static ConfigEntry<bool>? _autoVolumeEnabled;
     private static ConfigEntry<float>? _hostMaxDist;
     private static ConfigEntry<bool>? _hostWallsBlock, _hostOnlyHearInSight, _hostImpGhost;
     private static ConfigEntry<bool>? _hostOnlyGhost, _hostHearVent, _hostHearVentPlayers, _hostVentChat;
     private static ConfigEntry<bool>? _hostCommSab, _hostCamera, _hostImpRadio, _hostMeetingOnly;
-    private static ConfigEntry<bool>? _publicLobby;
-    private static ConfigEntry<string>? _publicTitle, _publicLang;
     private static ConfigEntry<string>? _savedPlayerVolumes;
     private static ConfigEntry<string>? _savedPlayerAutoVolume;
     private static ConfigEntry<string>? _p2pStun;
-    // NAT fix / TURN selection — deliberately no-secret: TURN credentials arrive
-    // per connect with the server's clientPeerConfig (Network.IceConfig), never
-    // from this file; the override triple below defaults to empty.
     private static ConfigEntry<bool>? _natFix;
     private static ConfigEntry<string>? _turnRegion;
     private static ConfigEntry<string>? _turnOverrideUrl;
     private static ConfigEntry<string>? _turnOverrideUser;
     private static ConfigEntry<string>? _turnOverridePass;
-    private static ConfigEntry<string>? _settingsKey, _publicLobbyKey, _playerVolumeKey;
-    /// <summary>One-shot marker: the SettingsPanel default moved F1 -> F11 once, so a cfg
-    /// written before that move is migrated exactly once and never touched again.</summary>
+    private static ConfigEntry<string>? _settingsKey, _playerVolumeKey;
+    private static ConfigEntry<string>? _serverUrl;
     private static ConfigEntry<bool>? _settingsKeyMigrated;
     private static ConfigEntry<string>? _cycleMicKey, _toggleSpeakerKey;
 
@@ -656,8 +556,10 @@ public static class VoiceConfig
 
     public static void Init(ConfigFile cfg)
     {
-        // Server selection is gone: BCL mode dials the one forced URL — see
-        // GetActiveServerURL() / ForcedServerUrl. Nothing here to bind.
+        _serverUrl = cfg.Bind("VoiceChat", "ServerUrl", "",
+            "Control-plane server URL (http/https). Empty = built-in default " +
+            "https://interstellar.fungle.top. Set this to override it for a " +
+            "private deployment, e.g. https://voice.example.com");
 
         _mic = cfg.Bind("VoiceChat", "MicrophoneDevice", "", "Microphone device name.");
         _speaker = cfg.Bind("VoiceChat", "SpeakerDevice", "", "Speaker device name.");
@@ -678,15 +580,42 @@ public static class VoiceConfig
                 "icon next to the name, 1 = Left strip, 2 = Right strip, " +
                 "3 = Top strip, 4 = Bottom strip (Perfect-Comms style).",
                 new AcceptableValueRange<int>(0, 4)));
-        _speakerBufferMs = cfg.Bind("VoiceChat", "SpeakerBufferMs", 120,
+        _speakerBufferMs = cfg.Bind("VoiceChat", "SpeakerBufferMs", DefaultSpeakerBufferMs,
             new ConfigDescription("Speaker playout cushion in ms — playback waits " +
                 "for this much audio before starting. Higher survives worse " +
                 "networks but adds delay.",
                 new AcceptableValueRange<int>(40, 400)));
+        _speakerBufferMigrated = cfg.Bind("VoiceChat", "SpeakerBufferMigrated", false,
+            "Internal: Android speaker buffer default migrated to 120 ms.");
+        if (Application.platform == RuntimePlatform.Android && !_speakerBufferMigrated.Value)
+        {
+            if (_speakerBufferMs.Value < DefaultSpeakerBufferMs)
+                _speakerBufferMs.Value = DefaultSpeakerBufferMs;
+            _speakerBufferMigrated.Value = true;
+        }
 
         _noiseSuppression = cfg.Bind("VoiceChat", "NoiseSuppression", true);
         _echoCancellation = cfg.Bind("VoiceChat", "EchoCancellation", true);
         _vadEnabled = cfg.Bind("VoiceChat", "VADEnabled", true);
+
+        _androidDeviceAudio = cfg.Bind("VoiceChat", "AndroidDeviceAudio", true,
+            "Android only: use AudioRecord(VOICE_COMMUNICATION) with the device's " +
+            "own echo canceller / noise suppressor / AGC when available. Falls back " +
+            "to Starlight automatically. Set false if the mic is silent on your phone.");
+        _androidDeviceAgc = cfg.Bind("VoiceChat", "AndroidDeviceAgc", true,
+            "Android only: use the device's automatic gain control. Disable it if " +
+            "quiet and loud syllables pump; software RMS AGC will take over.");
+        _androidFilterPlayback = cfg.Bind("VoiceChat", "AndroidFilterPlayback", false,
+            "Android only: play voice through Unity's OnAudioFilterRead audio thread. " +
+            "If it produces no audio it falls back automatically; disable it to force " +
+            "the old AudioClip callback playback.");
+        _androidFilterMigrated = cfg.Bind("VoiceChat", "AndroidFilterMigrated", false,
+            "Internal: Android audio filter default migrated to the AudioClip path.");
+        if (Application.platform == RuntimePlatform.Android && !_androidFilterMigrated.Value)
+        {
+            _androidFilterPlayback.Value = false;
+            _androidFilterMigrated.Value = true;
+        }
 
         _hostMaxDist = cfg.Bind("VoiceChat.Room", "MaxChatDistance", 6f,
             new ConfigDescription("Max hearing distance", new AcceptableValueRange<float>(1.5f, 20f)));
@@ -702,18 +631,13 @@ public static class VoiceConfig
         _hostImpRadio = cfg.Bind("VoiceChat.Room", "ImpostorPrivateRadio", false);
         _hostMeetingOnly = cfg.Bind("VoiceChat.Room", "OnlyMeetingOrLobby", false);
 
-        _publicLobby = cfg.Bind("VoiceChat.Room", "PublicLobby", false);
-        _publicTitle = cfg.Bind("VoiceChat.Room", "PublicTitle", "Among Us Lobby");
-        _publicLang = cfg.Bind("VoiceChat.Room", "PublicLanguage", "en");
-
         _savedPlayerAutoVolume = cfg.Bind("VoiceChat", "PlayerAutoVolume", "",
             "Legacy: player names that had auto-volume before it became a single global switch.");
         LoadPlayerAutoVolume();
-        // Seed the global switch once from the legacy per-player set (any player was
-        // auto → global on); once the key exists in the file this default is ignored.
         bool legacyAuto;
         lock (PlayerStateLock) legacyAuto = PlayerAutoVolume.Count > 0;
-        _autoVolumeEnabled = cfg.Bind("VoiceChat", "AutoVolume", legacyAuto,
+        bool defaultAuto = legacyAuto || Application.platform == RuntimePlatform.Android;
+        _autoVolumeEnabled = cfg.Bind("VoiceChat", "AutoVolume", defaultAuto,
             "Auto-adjust every player's volume toward the target speech level.");
         _savedPlayerVolumes = cfg.Bind("VoiceChat", "PlayerVolumes", "",
             "Per-player volume overrides (0%-200%), remembered by player name. Internal serialized format.");
@@ -742,8 +666,6 @@ public static class VoiceConfig
 
         _settingsKey = cfg.Bind("VoiceChat.Keybinds", "SettingsPanel", KeyCode.F11.ToString(),
             "Key that opens the voice settings panel (and closes it again).");
-        _publicLobbyKey = cfg.Bind("VoiceChat.Keybinds", "PublicLobby", KeyCode.F2.ToString(),
-            "Key that jumps to the public lobby list inside the settings panel.");
         _playerVolumeKey = cfg.Bind("VoiceChat.Keybinds", "PlayerVolume", KeyCode.F3.ToString(),
             "Key that jumps to the per-player volume list inside the settings panel.");
         _cycleMicKey = cfg.Bind("VoiceChat.Keybinds", "CycleMic", KeyCode.M.ToString(),
@@ -751,11 +673,6 @@ public static class VoiceConfig
         _toggleSpeakerKey = cfg.Bind("VoiceChat.Keybinds", "ToggleSpeaker", KeyCode.N.ToString(),
             "Key that mutes and unmutes everything you hear.");
 
-        // The shipped default for the panel hotkey moved F1 -> F11. BepInEx wrote the old
-        // default into the cfg the first time it was bound, so an untouched file still
-        // holds "F1" and would keep opening the panel on F1 forever — migrate that one
-        // value exactly once. A chord bound to anything else (including a deliberate,
-        // hand-edited F1) is left alone from the second run onward.
         _settingsKeyMigrated = cfg.Bind("VoiceChat.Keybinds", "PanelHotkeyDefaultMigrated", false,
             "Internal: the SettingsPanel hotkey default has been migrated from F1 to F11.");
         if (!_settingsKeyMigrated.Value)
@@ -803,7 +720,3 @@ public static class VoiceConfig
         s.OnlyMeetingOrLobby = HostOnlyMeetingOrLobby;
     }
 }
-
-// The old BCL server list (built-in defaults + remote server.json + Custom…)
-// is gone: BCL mode dials VoiceConfig.ForcedServerUrl and nothing else, so
-// there is nothing left to enumerate.

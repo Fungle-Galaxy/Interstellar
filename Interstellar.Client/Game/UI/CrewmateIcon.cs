@@ -3,15 +3,8 @@ using System.Collections.Generic;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
-namespace Interstellar.UI;
+namespace Interstellar.Game.UI;
 
-/// <summary>
-/// The reference volume-row identity icon (Perfect-Comms GetStableIdentityBodySpriteFor /
-/// CreateBaseSprite): the embedded base crewmate template recolored to the player's
-/// identity color with the palette shadow tone and the visor highlight, cached per color.
-/// The sprite carries its own color — rows draw it white instead of tinting a flat
-/// silhouette, which is what made the old live-body icon look wrong.
-/// </summary>
 internal static class CrewmateIcon
 {
     private const float BasePixelsPerUnit = 32f;
@@ -19,8 +12,6 @@ internal static class CrewmateIcon
     private static readonly Dictionary<int, Sprite> Cache = new();
     private static Color32[]? _template;
     private static int _templateW, _templateH;
-
-    // ── composed outfit avatar (identity body + the player's live cosmetics) ──
 
     private const string EmptyHatId = "hat_NoHat";
     private const string EmptySkinId = "skin_None";
@@ -145,8 +136,13 @@ internal static class CrewmateIcon
             }
             Avatars[pid] = new AvatarEntry
             {
-                ColorId = colorId, Hat = hat, Skin = skin, Visor = visor, Dead = dead,
-                Layers = layers, Resolved = resolved,
+                ColorId = colorId,
+                Hat = hat,
+                Skin = skin,
+                Visor = visor,
+                Dead = dead,
+                Layers = layers,
+                Resolved = resolved,
                 RetryAt = Time.unscaledTime + AvatarRetrySeconds
             };
             return layers;
@@ -232,8 +228,12 @@ internal static class CrewmateIcon
                 try { if (!sr.enabled) return; } catch { return; }
                 specs.Add(new AvatarSpec
                 {
-                    Sprite = art, Renderer = sr, Leaf = leaf, Root = root,
-                    Anchor = anchor, Order = order
+                    Sprite = art,
+                    Renderer = sr,
+                    Leaf = leaf,
+                    Root = root,
+                    Anchor = anchor,
+                    Order = order
                 });
             }
 
@@ -323,7 +323,6 @@ internal static class CrewmateIcon
             }
             catch { }
 
-            // ── geometry, all in the canonical frame (player space, y-up) ──
             float minX = -bodyW * 0.5f, maxX = bodyW * 0.5f;
             float minY = -bodyH * 0.5f, maxY = bodyH * 0.5f;
 
@@ -357,17 +356,12 @@ internal static class CrewmateIcon
                                 scl = Vector3.Scale(scl, nd.s);
                             }
                         }
-                        // Leaf not under the root: degrade to anchor-only, as the
-                        // reference does when the path cannot be captured.
                     }
                     accX = scl.x;
                     accY = scl.y;
                 }
                 catch { continue; }
 
-                // Renderer flipX is dropped on purpose — the icon always faces
-                // canonically right, the reference does the same. flipY and authored
-                // negative chain scales still mirror the art.
                 bool flipX = accX < 0f;
                 bool flipY = accY < 0f;
                 try { if (sp.Renderer.flipY) flipY = !flipY; } catch { }
@@ -377,8 +371,6 @@ internal static class CrewmateIcon
                 float w = art.rect.width / ppu * Mathf.Abs(accX);
                 float h = art.rect.height / ppu * Mathf.Abs(accY);
 
-                // Signed pivot offset: a negatively scaled chain mirrors the quad about
-                // the leaf origin; renderer flip flags mirror content in place only.
                 float offX = (art.rect.width * 0.5f - art.pivot.x) / ppu * accX;
                 float offY = (art.rect.height * 0.5f - art.pivot.y) / ppu * accY;
 
@@ -484,8 +476,6 @@ internal static class CrewmateIcon
             return false;
         }
     }
-
-    // ── pixel recolor (verbatim port of the reference renderer) ─────────────
 
     private static Color32 RecolorPixel(Color32 pixel, Color32 color, Color32 shadow, Color32 highlight)
     {

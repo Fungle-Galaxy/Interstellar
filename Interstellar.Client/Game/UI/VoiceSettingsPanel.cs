@@ -2,19 +2,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Interstellar.Voice;
 using UnityEngine;
 using UnityEngine.UI;
 using Object = UnityEngine.Object;
 
-namespace Interstellar.UI;
+namespace Interstellar.Game.UI;
 
-/// <summary>
-/// Perfect-Comms-style settings panel (single scrolling pane + category rail) bound to
-/// <see cref="VoiceConfig"/>. The visual language — colors, metrics, animation and input
-/// handling — lives in <see cref="VoiceUiKit"/>; this file only owns the entry list,
-/// layout order, scrolling and open/close state.
-/// </summary>
 public static class VoiceSettingsPanel
 {
     private const float PanelW = 908f;
@@ -27,45 +20,25 @@ public static class VoiceSettingsPanel
     private const float SmoothScrollRate = 18f;
     private const float ScrollbarMinThumbHeight = 30f;
 
-    // Seven rail entries: the old DEVICES slot became KEYBINDS — the microphone and
-    // speaker pickers moved to AUDIO, and only the chord list stays here. KEYBINDS
-    // still drops off the rail on Android (chords need a hardware keyboard).
     private static readonly string[] CategoryKeys =
     {
         "vc.cat.audio",
         "vc.cat.keybinds",
         "vc.cat.volume",
-        "vc.cat.lobby",
         "vc.settings.room",
         "vc.cat.connection",
         "vc.settings.advanced",
     };
 
-    private static readonly string[] CategoryFallbacks =
-    {
-        "AUDIO",
-        "KEYBINDS",
-        "Player Volume",
-        "Public Lobby",
-        "Room",
-        "Connection",
-        "Advanced",
-    };
-
-    // Public so the F2/F3 chord readers (PublicLobbyWindow / PlayerVolumeWindow) can
-    // ask the panel to open on their category instead of owning a window each.
     public const int CatAudio = 0;
     public const int CatKeybinds = 1;
     public const int CatVolume = 2;
-    public const int CatLobby = 3;
-    public const int CatRoom = 4;
-    public const int CatConnection = 5;
-    public const int CatAdvanced = 6;
+    public const int CatRoom = 3;
+    public const int CatConnection = 4;
+    public const int CatAdvanced = 5;
 
     private static bool IsAndroid => Application.platform == RuntimePlatform.Android;
 
-    // Rail index → category const, so an entry can drop out of the rail (KEYBINDS on
-    // Android) while the public Cat* constants keep their fixed values.
     private static readonly int[] CategoryMap = BuildCategoryMap();
 
     private static int[] BuildCategoryMap()
@@ -75,26 +48,16 @@ public static class VoiceSettingsPanel
         return map;
     }
 
-    /// <summary>Exact option list from the legacy window (Game/VoiceSettingsWindow.cs).</summary>
-    private static readonly string[] Langs = { "en", "zh_CN", "ja", "ko", "ru", "es", "pt_BR", "Other" };
-
-    private static readonly string[] LangNames =
-        { "English", "中文", "日本語", "한국어", "Русский", "Español", "Português", "" };
-
-    private static string LangDisplay(int i)
-        => i == Langs.Length - 1 ? T("vc.lang.other", "Other") : LangNames[i];
-
-    private static VoiceUiKit.PanelShell? _shell;
-    private static VoiceUiKit.CategoryRail? _rail;
-    private static readonly List<VoiceUiKit.Row> _rows = new();
-    private static VoiceUiKit.Row? _activeRow;
+    private static SettingsUi.PanelShell? _shell;
+    private static SettingsUi.CategoryRail? _rail;
+    private static readonly List<SettingsUi.Row> _rows = new();
+    private static SettingsUi.Row? _activeRow;
     private static float _scroll;
     private static float _scrollTarget;
     private static float _contentHeight;
     private static float _animT;
     private static int _visSignature = int.MinValue;
     private static bool _rebuildRequested;
-    /// <summary>Last observed speaker-test state, used to refresh the Play button label.</summary>
     private static bool _speakerTestShown;
     private static RectTransform? _scrollbarRoot;
     private static RectTransform? _scrollbarThumb;
@@ -103,9 +66,6 @@ public static class VoiceSettingsPanel
     private static bool _scrollbarDragging;
     private static float _scrollbarDragOffset;
 
-    // Whole-pane drag scrolling (touch has no wheel on Android): a press inside the
-    // pane is held back until we know whether it is a tap, a vertical scroll gesture,
-    // or a horizontal control drag (slider).
     private static bool _panePending;
     private static bool _paneDragging;
     private static float _paneDownX;
@@ -125,8 +85,8 @@ public static class VoiceSettingsPanel
 
     public static void Show()
     {
-        VoiceUiKit.EnsureCanvas();
-        VoiceUiKit.EnsureDriver();
+        SettingsUi.EnsureCanvas();
+        SettingsUi.EnsureDriver();
 
         bool rebuilt = false;
         if (!ShellAlive)
@@ -152,7 +112,7 @@ public static class VoiceSettingsPanel
         ApplyPanelPresentation();
         if (!rebuilt) RebuildRows(true);
 
-        VoiceUiKit.RaiseAbove(_shell.RootRect);
+        SettingsUi.RaiseAbove(_shell.RootRect);
 
         SyncHosts();
     }
@@ -161,8 +121,8 @@ public static class VoiceSettingsPanel
     {
         if (!IsOpen || _rail == null) return;
         int idx = Array.IndexOf(CategoryMap, cat);
-        if (idx < 0) return; // e.g. KEYBINDS on Android: category not in the rail
-        _rail.Select(idx);   // fires OnSelect (rebuild + SyncHosts) only when it moves
+        if (idx < 0) return;
+        _rail.Select(idx);
     }
 
     public static bool IsOnCategory(int cat)
@@ -176,19 +136,18 @@ public static class VoiceSettingsPanel
         if (_rail != null && _rail.Selected >= 0 && _rail.Selected < CategoryMap.Length)
             cat = CategoryMap[_rail.Selected];
         bool on = IsOpen;
-        try { PublicLobbyWindow.Instance?.SetBrowsing(on && cat == CatLobby); } catch { }
         try { PlayerVolumeWindow.Instance?.SetPanelActive(on && cat == CatVolume); } catch { }
     }
 
     private static void Build()
     {
-        _shell = new VoiceUiKit.PanelShell(
+        _shell = new SettingsUi.PanelShell(
             "VC_SettingsPanel",
-            TranslationHelper.Get("vc.settings.title", "Interstellar Voice Chat"),
+            Localization.Get("vc.settings.title"),
             PanelW,
             PanelH,
             HeaderClose);
-        _rail = new VoiceUiKit.CategoryRail();
+        _rail = new SettingsUi.CategoryRail();
         _rail.Build(_shell.RailRoot, _shell.RailWidth, BuildCategoryLabels());
         _rail.OnSelect = _ =>
         {
@@ -206,7 +165,7 @@ public static class VoiceSettingsPanel
         for (int i = 0; i < labels.Length; i++)
         {
             int cat = CategoryMap[i];
-            labels[i] = TranslationHelper.Get(CategoryKeys[cat], CategoryFallbacks[cat]);
+            labels[i] = Localization.Get(CategoryKeys[cat]);
         }
         return labels;
     }
@@ -215,12 +174,12 @@ public static class VoiceSettingsPanel
     {
         if (_shell == null) return;
 
-        _scrollbarRoot = VoiceUiKit.Rect("SettingsScrollbar", _shell.PaneClip);
+        _scrollbarRoot = SettingsUi.Rect("SettingsScrollbar", _shell.PaneClip);
         _scrollbarRoot.Anchor(new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0.5f, 0.5f));
         _scrollbarRoot.sizeDelta = new Vector2(18f, -16f);
         _scrollbarRoot.anchoredPosition = new Vector2(-9f, 0f);
 
-        _scrollbarTrackImage = VoiceUiKit.Panel(
+        _scrollbarTrackImage = SettingsUi.Panel(
             "ScrollbarTrack",
             _scrollbarRoot,
             new Color32(26, 39, 55, 205),
@@ -233,7 +192,7 @@ public static class VoiceSettingsPanel
         _scrollbarTrackImage.rectTransform.sizeDelta = new Vector2(4f, -4f);
         _scrollbarTrackImage.rectTransform.anchoredPosition = Vector2.zero;
 
-        _scrollbarThumb = VoiceUiKit.Rect("ScrollbarThumbHit", _scrollbarRoot);
+        _scrollbarThumb = SettingsUi.Rect("ScrollbarThumbHit", _scrollbarRoot);
         _scrollbarThumb.Anchor(
             new Vector2(0.5f, 1f),
             new Vector2(0.5f, 1f),
@@ -241,10 +200,10 @@ public static class VoiceSettingsPanel
         _scrollbarThumb.sizeDelta = new Vector2(18f, ScrollbarMinThumbHeight);
         _scrollbarThumb.anchoredPosition = Vector2.zero;
 
-        _scrollbarThumbImage = VoiceUiKit.Panel(
+        _scrollbarThumbImage = SettingsUi.Panel(
             "ScrollbarThumb",
             _scrollbarThumb,
-            VoiceUiKit.TextMuted,
+            SettingsUi.TextMuted,
             rounded: true,
             soft: true);
         _scrollbarThumbImage.rectTransform.Anchor(
@@ -260,14 +219,13 @@ public static class VoiceSettingsPanel
 
     public static void Hide()
     {
-        VoiceUiKit.RebindRow.CancelCapture();
+        SettingsUi.RebindRow.CancelCapture();
         CancelScrollbarDrag();
         _panePending = false;
         _paneDragging = false;
         VoiceDeviceTest.StopMicTest();
         _rebuildRequested = false;
         _speakerTestShown = false;
-        _lobbyInfoShown = false;
         _shown = false;
         _animT = 0f;
         _activeRow = null;
@@ -284,7 +242,7 @@ public static class VoiceSettingsPanel
 
     private static void HeaderClose()
     {
-        VoiceUiKit.SwallowClick();
+        SettingsUi.SwallowClick();
         Hide();
     }
 
@@ -295,7 +253,7 @@ public static class VoiceSettingsPanel
 
     private static void Destroy()
     {
-        VoiceUiKit.RebindRow.CancelCapture();
+        SettingsUi.RebindRow.CancelCapture();
         CancelScrollbarDrag();
         _panePending = false;
         _paneDragging = false;
@@ -328,7 +286,7 @@ public static class VoiceSettingsPanel
         public float Height = RowH;
         public bool IsHeader;
         public Func<bool> Visible = () => true;
-        public Func<RectTransform, float, float, VoiceUiKit.Row?> Build = (_, _, _) => null;
+        public Func<RectTransform, float, float, SettingsUi.Row?> Build = (_, _, _) => null;
     }
 
     private static readonly Func<bool> Always = () => true;
@@ -339,14 +297,11 @@ public static class VoiceSettingsPanel
         if ((uint)cat >= (uint)CategoryMap.Length)
             return defs;
 
-        // The rail index maps through CategoryMap so KEYBINDS can disappear on
-        // Android without renumbering the categories that follow it.
         switch (CategoryMap[cat])
         {
             case CatAudio: BuildAudio(defs); break;
             case CatKeybinds: BuildKeybinds(defs); break;
             case CatVolume: BuildVolume(defs); break;
-            case CatLobby: BuildLobby(defs); break;
             case CatRoom: BuildRoom(defs); break;
             case CatConnection: BuildConnection(defs); break;
             case CatAdvanced: BuildAdvanced(defs); break;
@@ -386,9 +341,7 @@ public static class VoiceSettingsPanel
     private static void RebuildRows(bool resetScroll)
     {
         if (_shell == null) return;
-        // Before the rows are torn down: the captured row has to let go while its
-        // objects still exist (EndCapture touches its own rect transforms).
-        VoiceUiKit.RebindRow.CancelCapture();
+        SettingsUi.RebindRow.CancelCapture();
         CancelScrollbarDrag();
         for (int i = _shell.PaneRoot.childCount - 1; i >= 0; i--)
             Object.Destroy(_shell.PaneRoot.GetChild(i).gameObject);
@@ -406,7 +359,7 @@ public static class VoiceSettingsPanel
             bool nextIsRow = i < visible.Count - 1 && !visible[i + 1].IsHeader;
             if (!e.IsHeader && nextIsRow)
             {
-                var div = VoiceUiKit.Panel("Div", _shell.PaneRoot, VoiceUiKit.Divider, false);
+                var div = SettingsUi.Panel("Div", _shell.PaneRoot, SettingsUi.Divider, false);
                 div.rectTransform.Anchor(new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f));
                 div.rectTransform.sizeDelta = new Vector2(-20f, 1f);
                 div.rectTransform.anchoredPosition = new Vector2(0f, y - e.Height + 1f);
@@ -420,22 +373,22 @@ public static class VoiceSettingsPanel
 
         if (visible.Count == 0)
         {
-            var empty = VoiceUiKit.Text("Empty", _shell.PaneRoot, T("vc.settings.noOptions", "No options"), 16f,
-                VoiceUiKit.TextMuted, TMPro.TextAlignmentOptions.Center);
+            var empty = SettingsUi.Text("Empty", _shell.PaneRoot, T("vc.settings.noOptions"), 16f,
+                SettingsUi.TextMuted, TMPro.TextAlignmentOptions.Center);
             empty.rectTransform.Anchor(new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f));
             empty.rectTransform.sizeDelta = new Vector2(0f, 40f);
             empty.rectTransform.anchoredPosition = new Vector2(0f, -30f);
         }
     }
 
-    private static string T(string key, string fallback) => TranslationHelper.Get(key, fallback);
+    private static string T(string key) => Localization.Get(key);
 
-    private static string Help(string id, string fallback)
-        => TranslationHelper.Get("vc.settings.help." + id, fallback);
+    private static string Help(string id)
+        => Localization.Get("vc.settings.help." + id);
 
-    private static void AddSection(List<Entry> defs, string key, string fallback)
+    private static void AddSection(List<Entry> defs, string key)
     {
-        string title = T(key, fallback);
+        string title = T(key);
         defs.Add(new Entry
         {
             Key = "##" + key,
@@ -444,7 +397,7 @@ public static class VoiceSettingsPanel
             Visible = Always,
             Build = (pane, paneW, y) =>
             {
-                VoiceUiKit.SectionHeader(key, pane, title, paneW, y, HeaderH);
+                SettingsUi.SectionHeader(key, pane, title, paneW, y, HeaderH);
                 return null;
             }
         });
@@ -453,7 +406,6 @@ public static class VoiceSettingsPanel
     private static void AddSlider(
         List<Entry> defs,
         string key,
-        string fallback,
         Func<float> get,
         Action<float> set,
         float min,
@@ -463,12 +415,12 @@ public static class VoiceSettingsPanel
         Func<bool>? enabled = null,
         Func<bool>? visible = null)
     {
-        string label = T(key, fallback);
+        string label = T(key);
         defs.Add(new Entry
         {
             Key = key,
             Visible = visible ?? Always,
-            Build = (pane, paneW, y) => new VoiceUiKit.SliderRow(
+            Build = (pane, paneW, y) => new SettingsUi.SliderRow(
                 get, set, min, max, fmt, stacked: false, enabled: enabled)
                 .Build(pane, label, paneW, y, RowH, help)
         });
@@ -477,19 +429,18 @@ public static class VoiceSettingsPanel
     private static void AddToggle(
         List<Entry> defs,
         string key,
-        string fallback,
         Func<bool> get,
         Action<bool> set,
         string help,
         Func<bool>? enabled = null,
         Func<bool>? visible = null)
     {
-        string label = T(key, fallback);
+        string label = T(key);
         defs.Add(new Entry
         {
             Key = key,
             Visible = visible ?? Always,
-            Build = (pane, paneW, y) => new VoiceUiKit.ToggleRow(get, set, enabled)
+            Build = (pane, paneW, y) => new SettingsUi.ToggleRow(get, set, enabled)
                 .Build(pane, label, paneW, y, RowH, help)
         });
     }
@@ -497,7 +448,6 @@ public static class VoiceSettingsPanel
     private static void AddStepper(
         List<Entry> defs,
         string key,
-        string fallback,
         Func<int> get,
         Action<int> set,
         Func<int> count,
@@ -506,12 +456,12 @@ public static class VoiceSettingsPanel
         float height = RowH,
         bool fullWidthValue = false)
     {
-        string label = T(key, fallback);
+        string label = T(key);
         defs.Add(new Entry
         {
             Key = key,
             Height = height,
-            Build = (pane, paneW, y) => new VoiceUiKit.StepperRow(
+            Build = (pane, paneW, y) => new SettingsUi.StepperRow(
                 get, set, count, labelOf, fullWidthValue: fullWidthValue)
                 .Build(pane, label, paneW, y, height, help)
         });
@@ -520,18 +470,17 @@ public static class VoiceSettingsPanel
     private static void AddAction(
         List<Entry> defs,
         string key,
-        string fallback,
         string buttonText,
         Action onClick,
         string help,
         Func<bool>? visible = null)
     {
-        string label = T(key, fallback);
+        string label = T(key);
         defs.Add(new Entry
         {
             Key = key,
             Visible = visible ?? Always,
-            Build = (pane, paneW, y) => new VoiceUiKit.ActionRow(onClick)
+            Build = (pane, paneW, y) => new SettingsUi.ActionRow(onClick)
                 .Build(pane, label, buttonText, paneW, y, RowH, help)
         });
     }
@@ -539,49 +488,30 @@ public static class VoiceSettingsPanel
     private static void AddRebind(
         List<Entry> defs,
         string key,
-        string fallback,
         Func<string> getChord,
         Action<string> setChord,
         Action clear,
         string help,
         Func<bool>? visible = null)
     {
-        string label = T(key, fallback);
+        string label = T(key);
         defs.Add(new Entry
         {
             Key = key,
             Visible = visible ?? Always,
-            Build = (pane, paneW, y) => new VoiceUiKit.RebindRow(getChord, setChord, clear)
+            Build = (pane, paneW, y) => new SettingsUi.RebindRow(getChord, setChord, clear)
                 .Build(pane, label, paneW, y, RowH, help)
         });
     }
 
-    private static void AddValue(
-        List<Entry> defs,
-        string key,
-        string fallback,
-        Func<string> value,
-        string help,
-        Func<bool>? visible = null)
+    private static void AddInfo(List<Entry> defs, string key, Func<bool>? visible = null)
     {
-        string label = T(key, fallback);
+        string message = T(key);
         defs.Add(new Entry
         {
             Key = key,
             Visible = visible ?? Always,
-            Build = (pane, paneW, y) => new VoiceUiKit.ValueRow()
-                .Build(pane, label, value(), paneW, y, RowH, help)
-        });
-    }
-
-    private static void AddInfo(List<Entry> defs, string key, string fallback, Func<bool>? visible = null)
-    {
-        string message = T(key, fallback);
-        defs.Add(new Entry
-        {
-            Key = key,
-            Visible = visible ?? Always,
-            Build = (pane, paneW, y) => new VoiceUiKit.InfoRow()
+            Build = (pane, paneW, y) => new SettingsUi.InfoRow()
                 .Build(pane, message, paneW, y, RowH)
         });
     }
@@ -593,96 +523,87 @@ public static class VoiceSettingsPanel
 
     private static void BuildAudio(List<Entry> defs)
     {
-        AddSlider(defs, "vc.settings.micVolume", "Mic Volume",
+        AddSlider(defs, "vc.settings.micVolume",
             () => VoiceConfig.MicVolume,
             v => { VoiceConfig.SetMicVolume(v); VoiceRoom.Current?.SetMicVolume(v); },
             0.1f, 3f, Pct,
-            Help("micVolume", "Input gain for your microphone. 100% is the normal level; raise it only if other players say you are too quiet."));
-
-        AddSlider(defs, "vc.settings.masterVolume", "Master Volume",
+            Help("micVolume"));
+        AddSlider(defs, "vc.settings.masterVolume",
             () => VoiceConfig.MasterVolume,
             v => { VoiceConfig.SetMasterVolume(v); VoiceRoom.Current?.SetMasterVolume(v); },
             0.1f, 3f, Pct,
-            Help("masterVolume", "Overall playback volume for every other player. 100% is the normal level."));
-
-        // "Player Volume" is its own rail category now (CatVolume) — no jumper row.
-
-        // The microphone/speaker pickers moved here from the old DEVICES slot,
-        // which became the KEYBINDS rail entry.
-        AddSection(defs, "vc.cat.devices", "DEVICES");
+            Help("masterVolume"));
+        AddSection(defs, "vc.cat.devices");
         if (VoiceConfig.DeviceSelectionSupported)
         {
             defs.Add(new Entry
             {
                 Key = "vc.settings.microphone",
                 Height = DeviceRowH,
-                Build = (pane, paneW, y) => new VoiceUiKit.StepperRow(
+                Build = (pane, paneW, y) => new SettingsUi.StepperRow(
                         () => DeviceIndex(VoiceConfig.MicrophoneDevice, VoiceConfig.MicrophoneDevices),
                         SelectMicrophone,
                         () => VoiceConfig.MicrophoneDevices.Count,
                         i => DeviceLabel(VoiceConfig.MicrophoneDevices, i),
                         fullWidthValue: true)
-                    .Build(pane, T("vc.settings.microphone", "Microphone"), paneW, y, DeviceRowH,
-                        Help("microphone", "Which microphone the voice chat captures. Pick Default to use the system default device."))
+                    .Build(pane, T("vc.settings.microphone"), paneW, y, DeviceRowH,
+                        Help("microphone"))
             });
 
             defs.Add(new Entry
             {
                 Key = "vc.settings.speaker",
                 Height = DeviceRowH,
-                Build = (pane, paneW, y) => new VoiceUiKit.StepperRow(
+                Build = (pane, paneW, y) => new SettingsUi.StepperRow(
                         () => DeviceIndex(VoiceConfig.SpeakerDevice, VoiceConfig.SpeakerDevices),
                         SelectSpeaker,
                         () => VoiceConfig.SpeakerDevices.Count,
                         i => DeviceLabel(VoiceConfig.SpeakerDevices, i),
                         fullWidthValue: true)
-                    .Build(pane, T("vc.settings.speaker", "Speaker"), paneW, y, DeviceRowH,
-                        Help("speaker", "Which output device the voice chat plays through. Pick Default to use the system default device."))
+                    .Build(pane, T("vc.settings.speaker"), paneW, y, DeviceRowH,
+                        Help("speaker"))
             });
 
             defs.Add(new Entry
             {
                 Key = "vc.settings.micLevel",
-                Build = (pane, paneW, y) => new VoiceUiKit.MeterRow(
+                Build = (pane, paneW, y) => new SettingsUi.MeterRow(
                         () => VoiceDeviceTest.MicLevel,
                         v => $"<color=#22D3EE>{v * 100f:0}%</color>")
-                    .Build(pane, T("vc.settings.micLevel", "Input Level"), paneW, y, RowH,
-                        Help("micLevel", "Live microphone level. Speak: the bar should jump. If it never moves, the wrong input device is selected or the mic is muted elsewhere."))
+                    .Build(pane, T("vc.settings.micLevel"), paneW, y, RowH,
+                        Help("micLevel"))
             });
 
-            // The test button is only meaningful while nothing else holds the
-            // device — inside a game the room's own capture feeds the meter.
             defs.Add(new Entry
             {
                 Key = "vc.settings.micTest",
                 Visible = () => !VoiceDeviceTest.RoomOwnsMicrophone,
-                Build = (pane, paneW, y) => new VoiceUiKit.ActionRow(
+                Build = (pane, paneW, y) => new SettingsUi.ActionRow(
                         () => { VoiceDeviceTest.ToggleMicTest(); _rebuildRequested = true; })
-                    .Build(pane, T("vc.settings.micTest", "Microphone Test"),
+                    .Build(pane, T("vc.settings.micTest"),
                         VoiceDeviceTest.MicRunning
-                            ? T("vc.settings.testStop", "Stop")
-                            : T("vc.settings.testStart", "Start"),
+                            ? T("vc.settings.testStop")
+                            : T("vc.settings.testStart"),
                         paneW, y, RowH,
-                        Help("micTest", "Opens the selected microphone so you can watch the level bar above while you speak."))
+                        Help("micTest"))
             });
 
             defs.Add(new Entry
             {
                 Key = "vc.settings.speakerTest",
-                Build = (pane, paneW, y) => new VoiceUiKit.ActionRow(
+                Build = (pane, paneW, y) => new SettingsUi.ActionRow(
                         () => VoiceDeviceTest.PlaySpeakerTone())
-                    .Build(pane, T("vc.settings.speakerTest", "Speaker Test"),
+                    .Build(pane, T("vc.settings.speakerTest"),
                         VoiceDeviceTest.SpeakerPlaying
-                            ? T("vc.settings.testPlaying", "Playing")
-                            : T("vc.settings.testPlay", "Play"),
+                            ? T("vc.settings.testPlaying")
+                            : T("vc.settings.testPlay"),
                         paneW, y, RowH,
-                        Help("speakerTest", "Plays a short test chime through the selected output device."))
+                        Help("speakerTest"))
             });
         }
         else
         {
-            AddInfo(defs, "vc.settings.noDeviceSupport",
-                "Device selection is not supported on this platform.");
+            AddInfo(defs, "vc.settings.noDeviceSupport");
         }
     }
 
@@ -693,7 +614,7 @@ public static class VoiceSettingsPanel
     {
         if (devices.Count == 0) return "--";
         string name = devices[Mathf.Clamp(i, 0, devices.Count - 1)];
-        return string.IsNullOrEmpty(name) ? T("vc.settings.defaultDevice", "Default") : name;
+        return string.IsNullOrEmpty(name) ? T("vc.settings.defaultDevice") : name;
     }
 
     private static void SelectMicrophone(int i)
@@ -714,7 +635,6 @@ public static class VoiceSettingsPanel
         VoiceRoom.Current?.SetSpeaker(name);
     }
 
-    /// <summary>Same host check the legacy window used in RebuildContent().</summary>
     private static bool IsHost
     {
         get
@@ -730,82 +650,60 @@ public static class VoiceSettingsPanel
         }
     }
 
-    /// <summary>Identical to the legacy window's RoomChanged().</summary>
     private static void RoomChanged()
     {
         VoiceConfig.ApplyLocalHostSettingsToSynced();
-        InterstellarHudState.MarkRoomSettingsDirty();
+        HudState.MarkRoomSettingsDirty();
     }
 
     private static void AddHostToggle(
         List<Entry> defs,
         string key,
-        string fallback,
         Func<bool> get,
         Action<bool> set,
         string help)
-        => AddToggle(defs, key, fallback, get,
+        => AddToggle(defs, key, get,
             v => { set(v); RoomChanged(); },
             help,
             enabled: () => IsHost);
 
     private static void BuildKeybinds(List<Entry> defs)
     {
-        // No leading "KEYBINDS" title — the rail entry already says it; start with
-        // the first group header.
-        AddSection(defs, "vc.settings.keybinds.windows", "Windows");
+        AddSection(defs, "vc.settings.keybinds.windows");
 
-        AddRebind(defs, "vc.settings.keybinds.settings", "Open Voice Settings",
+        AddRebind(defs, "vc.settings.keybinds.settings",
             () => VoiceConfig.GetChord(VoiceChord.SettingsPanel),
             v => VoiceConfig.SetChord(VoiceChord.SettingsPanel, v),
             () => VoiceConfig.ClearChord(VoiceChord.SettingsPanel),
-            Help("keybinds.settings", "Opens this settings panel. Hold Ctrl/Shift/Alt while pressing a key to bind a combination. Delete or Backspace clears the binding, Esc cancels the capture."));
-
-        AddRebind(defs, "vc.settings.keybinds.publicLobby", "Open Public Lobby",
-            () => VoiceConfig.GetChord(VoiceChord.PublicLobby),
-            v => VoiceConfig.SetChord(VoiceChord.PublicLobby, v),
-            () => VoiceConfig.ClearChord(VoiceChord.PublicLobby),
-            Help("keybinds.publicLobby", "Opens this settings panel on the public lobby list."));
-
-        AddRebind(defs, "vc.settings.keybinds.playerVolume", "Open Player Volume",
+            Help("keybinds.settings"));
+        AddRebind(defs, "vc.settings.keybinds.playerVolume",
             () => VoiceConfig.GetChord(VoiceChord.PlayerVolume),
             v => VoiceConfig.SetChord(VoiceChord.PlayerVolume, v),
             () => VoiceConfig.ClearChord(VoiceChord.PlayerVolume),
-            Help("keybinds.playerVolume", "Opens this settings panel on the per-player volume list."));
+            Help("keybinds.playerVolume"));
+        AddSection(defs, "vc.settings.keybinds.quickActions");
 
-        AddSection(defs, "vc.settings.keybinds.quickActions", "Quick Actions");
-
-        AddRebind(defs, "vc.settings.keybinds.cycleMic", "Cycle Mic",
+        AddRebind(defs, "vc.settings.keybinds.cycleMic",
             () => VoiceConfig.GetChord(VoiceChord.CycleMic),
             v => VoiceConfig.SetChord(VoiceChord.CycleMic, v),
             () => VoiceConfig.ClearChord(VoiceChord.CycleMic),
-            Help("keybinds.cycleMic", "Mutes and unmutes your microphone, switching to the impostor radio channel when that is enabled."));
-
-        AddRebind(defs, "vc.settings.keybinds.toggleSpeaker", "Toggle Speaker",
+            Help("keybinds.cycleMic"));
+        AddRebind(defs, "vc.settings.keybinds.toggleSpeaker",
             () => VoiceConfig.GetChord(VoiceChord.ToggleSpeaker),
             v => VoiceConfig.SetChord(VoiceChord.ToggleSpeaker, v),
             () => VoiceConfig.ClearChord(VoiceChord.ToggleSpeaker),
-            Help("keybinds.toggleSpeaker", "Mutes and unmutes everything you hear."));
+            Help("keybinds.toggleSpeaker"));
     }
-
-    /// <summary>State of the PUBLIC LOBBY Info switch — reset when the panel closes.</summary>
-    private static bool _lobbyInfoShown;
-    /// <summary>Height of the revealed info paragraph (the old window's Info overlay).</summary>
-    private const float LobbyInfoH = 92f;
-    /// <summary>Lobby rows carry a title plus a wrapped details line, taller than the
-    /// standard 72 so nothing ellipsizes out of the row.</summary>
-    private const float LobbyRowH = 96f;
 
     private static void BuildVolume(List<Entry> defs)
     {
-        AddToggle(defs, "vc.player.autoVolume", "Auto Volume",
+        AddToggle(defs, "vc.player.autoVolume",
             () => VoiceConfig.AutoVolume,
             v =>
             {
                 VoiceConfig.AutoVolume = v;
                 if (!v)
                 {
-                    // Turning it off pins the levels auto settled on so they survive a restart.
                     try
                     {
                         foreach (var p in PlayerVolumeWindow.SnapshotPlayers())
@@ -814,24 +712,22 @@ public static class VoiceSettingsPanel
                     catch { }
                 }
             },
-            Help("playerAutoVolume",
-                "Keeps everyone's volume at a steady level automatically. While it is on, the sliders below are read-only."));
-
+            Help("playerAutoVolume"));
         var players = PlayerVolumeWindow.SnapshotPlayers();
         if (players.Count == 0)
         {
             bool inRoom = false;
             try { inRoom = VoiceRoom.Current != null; } catch { }
             if (inRoom)
-                AddInfo(defs, "vc.playerVolume.noPlayers", "No other players connected yet.");
+                AddInfo(defs, "vc.playerVolume.noPlayers");
             else
-                AddInfo(defs, "vc.playerVolume.noRoom", "Not connected to a voice room.");
+                AddInfo(defs, "vc.playerVolume.noRoom");
             return;
         }
 
         for (int i = 0; i < players.Count; i++)
         {
-            VCPlayer p = players[i];
+            VoicePlayer p = players[i];
             string displayName = PlayerVolumeWindow.ResolveDisplayName(p);
             defs.Add(new Entry
             {
@@ -842,229 +738,80 @@ public static class VoiceSettingsPanel
         }
     }
 
-    /// <summary>
-    /// PUBLIC LOBBY — the old F2 window's content as panel rows: a status line with the
-    /// Refresh button beside it (the socket's own words while it works — Connecting...,
-    /// Getting code..., Copied: XXX — the found count after), an Info switch that
-    /// reveals the help paragraph, then one row per lobby with the Copy slot on the
-    /// right: bright title over the dimmed details line the window drew underneath it.
-    /// Scrolling replaces the old three-row cap; the websocket belongs to
-    /// PublicLobbyWindow and follows this category through SyncHosts.
-    /// </summary>
-    private static void BuildLobby(List<Entry> defs)
-    {
-        var lobbies = CopyLobbies();
-        string status = LobbyStatusText(lobbies);
-        string infoText = T("vc.lobby.infoText",
-            "Click a lobby to copy its room code, then join from the Among Us title screen. Grey rows are in a game. Refresh reloads the list.");
-
-        // Status row carrying the Refresh button: the copy request keeps its live
-        // status there too, exactly like the window's status line. Narrow button +
-        // wrapping label so long statuses ("Error: …") are never ellipsized away.
-        defs.Add(new Entry
-        {
-            Key = "lobby.status|" + status,
-            Height = RowH,
-            Build = (pane, paneW, y) => new VoiceUiKit.ActionRow(() =>
-                {
-                    PublicLobbyWindow.Instance?.Refresh();
-                    _rebuildRequested = true;
-                }, null, 130f)
-                .Build(pane, status, T("vc.settings.refresh", "Refresh"), paneW, y, RowH,
-                    wrapLabel: true)
-        });
-
-        AddToggle(defs, "vc.lobby.info", "Info",
-            () => _lobbyInfoShown,
-            v => { _lobbyInfoShown = v; _rebuildRequested = true; },
-            infoText);
-
-        defs.Add(new Entry
-        {
-            Key = "lobby.infoText",
-            Height = LobbyInfoH,
-            Visible = () => _lobbyInfoShown,
-            Build = (pane, paneW, y) => new VoiceUiKit.InfoRow()
-                .Build(pane, infoText, paneW, y, LobbyInfoH)
-        });
-
-        for (int i = 0; i < lobbies.Count; i++)
-        {
-            var lobby = lobbies[i]; // body-scoped: the Build closure captures this copy
-            // BCL's wire enum: 0 = in the lobby (joinable), anything else = in a
-            // game — and the server refuses join_lobby for those anyway.
-            bool canCopy = lobby.gameState == 0;
-            string title = PublicLobbyWindow.Truncate(lobby.title, 24);
-            string details = PublicLobbyWindow.BuildDetails(lobby);
-            string button = !canCopy
-                ? PublicLobbyManager.GetGameStateName(lobby.gameState).ToUpperInvariant()
-                : lobby.id == (PublicLobbyWindow.Instance?.LastCopiedId ?? -1)
-                    ? T("vc.lobby.copiedShort", "Copied")
-                    : T("vc.lobby.copy", "Copy");
-
-            defs.Add(new Entry
-            {
-                // The code enters the Key so a row re-renders the moment a
-                // background fetch learns it (Signature hashes the Keys).
-                Key = $"lobby.{lobby.id}.{lobby.current_players}.{lobby.gameState}.{button}.{lobby.code}",
-                Height = LobbyRowH,
-                Build = (pane, paneW, y) => new VoiceUiKit.ActionRow(
-                        () => PublicLobbyWindow.Instance?.CopyLobbyCode(lobby.id), null, 130f)
-                    .Build(pane, $"<b>{title}</b>\n<color=#7C8CA3>{details}</color>",
-                        button, paneW, y, LobbyRowH, wrapLabel: true)
-            });
-        }
-    }
-
-    /// <summary>Status precedence, exactly the old RebuildLobbyList: loading, then the
-    /// socket's own status, then the found count, then the empty line.</summary>
-    private static string LobbyStatusText(List<PublicLobbyManager.LobbyInfo> lobbies)
-    {
-        if (PublicLobbyManager.IsLoading) return T("vc.lobby.loading", "Loading...");
-        string raw = PublicLobbyWindow.Instance?.StatusText ?? "";
-        if (!string.IsNullOrEmpty(raw)) return raw;
-        if (lobbies.Count > 0)
-            return string.Format(T("vc.lobby.found", "{0} public lobbies found"), lobbies.Count);
-        return T("vc.lobby.empty", "No public lobbies available.");
-    }
-
-    /// <summary>Open lobbies first, stably — the order the reference list used. The
-    /// socket thread can mutate the source mid-enumeration: report "no lobbies" and let
-    /// the next signature pass pick the result up.</summary>
-    private static List<PublicLobbyManager.LobbyInfo> CopyLobbies()
-    {
-        try
-        {
-            var lobbies = PublicLobbyManager.CachedLobbies;
-            if (lobbies == null) return new List<PublicLobbyManager.LobbyInfo>();
-            return lobbies.OrderBy(l => l.gameState == 0 ? 0 : 1).ToList();
-        }
-        catch
-        {
-            return new List<PublicLobbyManager.LobbyInfo>();
-        }
-    }
-
     private static void BuildRoom(List<Entry> defs)
     {
-        AddSection(defs, "vc.settings.room", "Room");
+        AddSection(defs, "vc.settings.room");
 
-        AddSlider(defs, "vc.settings.maxChatDistance", "Max Chat Distance",
+        AddSlider(defs, "vc.settings.maxChatDistance",
             () => VoiceConfig.HostMaxChatDistance,
             v => { VoiceConfig.SetHostMaxChatDistance(v); RoomChanged(); },
             1.5f, 20f, Distance,
-            Help("maxChatDistance", "How far away other players can still hear you, in metres. Host setting."),
+            Help("maxChatDistance"),
             enabled: () => IsHost);
 
-        AddHostToggle(defs, "vc.settings.wallsBlockSound", "Walls Block Voice",
+        AddHostToggle(defs, "vc.settings.wallsBlockSound",
             () => VoiceConfig.HostWallsBlockSound, v => VoiceConfig.SetHostWallsBlockSound(v),
-            Help("wallsBlockSound", "Walls and closed doors stop voice from passing through. Host setting."));
-        AddHostToggle(defs, "vc.settings.onlyHearInSight", "Only Hear In Sight",
+            Help("wallsBlockSound"));
+        AddHostToggle(defs, "vc.settings.onlyHearInSight",
             () => VoiceConfig.HostOnlyHearInSight, v => VoiceConfig.SetHostOnlyHearInSight(v),
-            Help("onlyHearInSight", "Players outside your line of sight become inaudible. Host setting."));
-        AddHostToggle(defs, "vc.settings.impostorHearGhosts", "Impostor Can Hear Ghosts",
+            Help("onlyHearInSight"));
+        AddHostToggle(defs, "vc.settings.impostorHearGhosts",
             () => VoiceConfig.HostImpostorHearGhosts, v => VoiceConfig.SetHostImpostorHearGhosts(v),
-            Help("impostorHearGhosts", "Lets the impostor hear dead players talking. Host setting."));
-        AddHostToggle(defs, "vc.settings.onlyGhostsCanTalk", "Only Ghosts Can Talk",
+            Help("impostorHearGhosts"));
+        AddHostToggle(defs, "vc.settings.onlyGhostsCanTalk",
             () => VoiceConfig.HostOnlyGhostsCanTalk, v => VoiceConfig.SetHostOnlyGhostsCanTalk(v),
-            Help("onlyGhostsCanTalk", "Only dead players can speak; alive players are muted. Host setting."));
-        AddHostToggle(defs, "vc.settings.hearInVent", "Hear Outside While In Vent",
+            Help("onlyGhostsCanTalk"));
+        AddHostToggle(defs, "vc.settings.hearInVent",
             () => VoiceConfig.HostHearInVent, v => VoiceConfig.SetHostHearInVent(v),
-            Help("hearInVent", "While hiding in a vent you can still hear players outside. Host setting."));
-        AddHostToggle(defs, "vc.settings.hearVentPlayers", "Hear Players In Vent",
+            Help("hearInVent"));
+        AddHostToggle(defs, "vc.settings.hearVentPlayers",
             () => VoiceConfig.HostHearVentPlayers, v => VoiceConfig.SetHostHearVentPlayers(v),
-            Help("hearVentPlayers", "Players outside can hear the people hiding in vents. Host setting."));
-        AddHostToggle(defs, "vc.settings.ventPrivateChat", "Vent Private Chat",
+            Help("hearVentPlayers"));
+        AddHostToggle(defs, "vc.settings.ventPrivateChat",
             () => VoiceConfig.HostVentPrivateChat, v => VoiceConfig.SetHostVentPrivateChat(v),
-            Help("ventPrivateChat", "Conversation inside a vent stays private to vent occupants. Host setting."));
-        AddHostToggle(defs, "vc.settings.commsSabotageMutes", "Mute During Sabotage",
+            Help("ventPrivateChat"));
+        AddHostToggle(defs, "vc.settings.commsSabotageMutes",
             () => VoiceConfig.HostCommsSabDisables, v => VoiceConfig.SetHostCommsSabDisables(v),
-            Help("commsSabotageMutes", "Mutes everyone while the communications sabotage is active. Host setting."));
-        AddHostToggle(defs, "vc.settings.cameraCanHear", "Hear While On Camera",
+            Help("commsSabotageMutes"));
+        AddHostToggle(defs, "vc.settings.cameraCanHear",
             () => VoiceConfig.HostCameraCanHear, v => VoiceConfig.SetHostCameraCanHear(v),
-            Help("cameraCanHear", "Players watching cameras keep their voice chat enabled. Host setting."));
-        AddHostToggle(defs, "vc.settings.impostorPrivateRadio", "Impostor Private Radio",
+            Help("cameraCanHear"));
+        AddHostToggle(defs, "vc.settings.impostorPrivateRadio",
             () => VoiceConfig.HostImpostorPrivateRadio, v => VoiceConfig.SetHostImpostorPrivateRadio(v),
-            Help("impostorPrivateRadio", "The impostor gets a private channel only other impostors can hear. Host setting."));
-        AddHostToggle(defs, "vc.settings.onlyMeetingOrLobby", "Only Meeting / Lobby Can Chat",
+            Help("impostorPrivateRadio"));
+        AddHostToggle(defs, "vc.settings.onlyMeetingOrLobby",
             () => VoiceConfig.HostOnlyMeetingOrLobby, v => VoiceConfig.SetHostOnlyMeetingOrLobby(v),
-            Help("onlyMeetingOrLobby", "Voice chat only works during meetings and in the lobby. Host setting."));
-
-        AddSection(defs, "vc.settings.publicLobby", "Public Lobby");
-
-        AddToggle(defs, "vc.settings.publicLobbyEnable", "Enable Public Lobby",
-            () => VoiceConfig.PublicLobbyEnabled,
-            v => VoiceConfig.PublicLobbyEnabled = v,
-            Help("publicLobbyEnable", "Advertise this lobby in the public lobby list so other players can join. Host setting."),
-            enabled: () => IsHost);
-
-        AddValue(defs, "vc.settings.publicLobbyTitle", "Public Lobby Title",
-            PublicLobbyTitleValue,
-            Help("publicLobbyTitle", "The title shown for this lobby in the public list. Edited in the config file."));
-
-        AddStepper(defs, "vc.settings.language", "Language",
-            LanguageIndex,
-            i => VoiceConfig.PublicLobbyLanguage = Langs[Mathf.Clamp(i, 0, Langs.Length - 1)],
-            () => Langs.Length,
-            i => LangDisplay(Mathf.Clamp(i, 0, Langs.Length - 1)),
-            Help("language", "The language other players see when browsing the public lobby list."));
-
-        // Browsing moved to the PUBLIC LOBBY rail category (CatLobby) — no jumper row.
-    }
-
-    private static int LanguageIndex()
-    {
-        int idx = Array.IndexOf(Langs, VoiceConfig.PublicLobbyLanguage);
-        return idx < 0 ? 0 : idx;
-    }
-
-    private static string PublicLobbyTitleValue()
-    {
-        string title = VoiceConfig.PublicLobbyTitle ?? "";
-        if (string.IsNullOrEmpty(title)) return "(set in config)";
-        return title.Length <= 26 ? title : title[..23] + "...";
+            Help("onlyMeetingOrLobby"));
     }
 
     private static void BuildConnection(List<Entry> defs)
     {
-        // No server row on purpose: BCL mode has exactly one server, fixed by
-        // the client — displaying it only invites the question "how do I change
-        // it?", which is precisely what the row's absence answers.
-        // No separate "auto pick TURN" toggle either: the region stepper's Auto
-        // option already IS the automatic pick (see P2pTransport.BuildTurnCandidates).
 
-        AddToggle(defs, "vc.settings.natFix", "NAT fix",
+        AddToggle(defs, "vc.settings.natFix",
             () => VoiceConfig.NatFix || Interstellar.Network.IceConfig.ForceRelayOnly,
             v =>
             {
                 VoiceConfig.NatFix = v;
-                // Routing mode changed: established paths never re-route on
-                // their own — reload the connection so the new mode applies now.
                 VoiceRoom.Current?.RestartTransport("NAT fix " + (v ? "on" : "off"));
             },
-            Help("natFix", "Sends all voice through a relay server from the start instead of trying a direct connection between players. Only turn it on if you keep failing to hear each other — the trade-off is a little extra delay for everyone in the room."));
-
-        AddStepper(defs, "vc.settings.turnRegion", "TURN region",
+            Help("natFix"));
+        AddStepper(defs, "vc.settings.turnRegion",
             TurnRegionIndex,
             OnTurnRegionSelected,
             () => RegionOptions().Length,
             i => RegionOptions()[Mathf.Clamp(i, 0, RegionOptions().Length - 1)],
-            Help("turnRegion", "Which relay server region to use. Auto always picks the one that answers fastest; pick a specific region only if you want to force it. Most players should leave this on Auto."));
-
-        AddAction(defs, "vc.settings.refreshConn", "Refresh connection",
-            T("vc.settings.refreshConnBtn", "Refresh"),
+            Help("turnRegion"));
+        AddAction(defs, "vc.settings.refreshConn",
+            T("vc.settings.refreshConnBtn"),
             () => VoiceRoom.Current?.RestartTransport("manual refresh"),
-            Help("refreshConn", "Reconnects voice from scratch — use it if voice stops working (no sound, or the bottom-left status looks stuck). Takes a couple of seconds; mic and speaker state are kept."));
+            Help("refreshConn"));
     }
 
-    /// <summary>["Auto"] + the distinct region tags the server has sent so far.
-    /// Snapshot per build — the row Signature folds IceConfig.Version in, so a
-    /// config that lands mid-session repopulates this list.</summary>
     private static string[] RegionOptions()
     {
         var regions = Interstellar.Network.IceConfig.Regions;
         var opts = new string[regions.Count + 1];
-        opts[0] = T("vc.settings.turnRegion.auto", "Auto");
+        opts[0] = T("vc.settings.turnRegion.auto");
         for (int i = 0; i < regions.Count; i++)
             opts[i + 1] = regions[i];
         return opts;
@@ -1088,50 +835,81 @@ public static class VoiceSettingsPanel
         if (value == VoiceConfig.TurnRegion) return;
         VoiceConfig.TurnRegion = value;
         _rebuildRequested = true;
-        // Same as the NAT fix toggle: a pinned region changes which relay the
-        // race picks — reload the connection so it applies now.
         VoiceRoom.Current?.RestartTransport("TURN region " + (value.Length == 0 ? "auto" : value));
     }
 
     private static void BuildAdvanced(List<Entry> defs)
     {
-        AddToggle(defs, "vc.settings.noiseSuppression", "Noise Suppression",
+        AddToggle(defs, "vc.settings.noiseSuppression",
             () => VoiceConfig.NoiseSuppression,
-            v => VoiceConfig.NoiseSuppression = v,
-            Help("noiseSuppression", "Removes constant background noise such as fans and keyboard clicks."));
-
-        AddToggle(defs, "vc.settings.echoCancellation", "Echo Cancellation",
+            v =>
+            {
+                VoiceConfig.NoiseSuppression = v;
+                if (IsAndroid) VoiceRoom.Current?.SetMicrophone("");
+            },
+            Help("noiseSuppression"));
+        AddToggle(defs, "vc.settings.echoCancellation",
             () => VoiceConfig.EchoCancellation,
-            v => VoiceConfig.EchoCancellation = v,
-            Help("echoCancellation", "Reduces feedback when you play through speakers instead of headphones."));
-
-        AddToggle(defs, "vc.settings.vad", "VAD (Voice Activity Detection)",
+            v =>
+            {
+                VoiceConfig.EchoCancellation = v;
+                if (IsAndroid) VoiceRoom.Current?.SetMicrophone("");
+            },
+            Help("echoCancellation"));
+        AddToggle(defs, "vc.settings.vad",
             () => VoiceConfig.VADEnabled,
             v => VoiceConfig.VADEnabled = v,
-            Help("vad", "Voice activity detection: only sends audio while you are actually speaking."));
+            Help("vad"));
+        AddToggle(defs, "vc.settings.androidDeviceAudio",
+            () => VoiceConfig.AndroidDeviceAudio,
+            v =>
+            {
+                VoiceConfig.AndroidDeviceAudio = v;
+                VoiceRoom.Current?.SetMicrophone("");
+            },
+            Help("androidDeviceAudio"),
+            visible: () => IsAndroid && AndroidJniRef.Available);
 
-        AddSlider(defs, "vc.settings.buttonSize", "Mic/Speaker Button Size",
+        AddToggle(defs, "vc.settings.androidDeviceAgc",
+            () => VoiceConfig.AndroidDeviceAgc,
+            v =>
+            {
+                VoiceConfig.AndroidDeviceAgc = v;
+                VoiceRoom.Current?.SetMicrophone("");
+            },
+            Help("androidDeviceAgc"),
+            enabled: () => VoiceConfig.AndroidDeviceAudio,
+            visible: () => IsAndroid && AndroidJniRef.Available);
+
+        AddToggle(defs, "vc.settings.androidFilterPlayback",
+            () => VoiceConfig.AndroidFilterPlayback,
+            v =>
+            {
+                VoiceConfig.AndroidFilterPlayback = v;
+                VoiceRoom.Current?.SetSpeaker("");
+            },
+            Help("androidFilterPlayback"),
+            visible: () => IsAndroid);
+
+        AddSlider(defs, "vc.settings.buttonSize",
             () => VoiceConfig.HotkeyButtonScale,
             v => VoiceConfig.HotkeyButtonScale = v,
             0.5f, 2f,
             v => $"<color=#22D3EE>{v:F2}x</color>",
-            Help("buttonSize", "Size of the mic and speaker buttons in the bottom-left corner, background plate included. 1.00x is the default; the slider ranges from 0.50x to 2.00x."));
-
-        AddSlider(defs, "vc.settings.buttonOffsetY", "Mic/Speaker Button Offset",
+            Help("buttonSize"));
+        AddSlider(defs, "vc.settings.buttonOffsetY",
             () => VoiceConfig.HotkeyButtonOffset,
             v => VoiceConfig.HotkeyButtonOffset = v,
             0f, 670f,
             v => $"<color=#22D3EE>{Mathf.RoundToInt(v)}px</color>",
-            Help("buttonOffsetY", "How far the mic/speaker buttons sit above the bottom-left corner. The default (335px) centres them vertically on screen; raise or lower to taste — the buttons can never move off the top of the screen."));
-
-        AddStepper(defs, "vc.settings.speakPos", "Speaking Display",
+            Help("buttonOffsetY"));
+        AddStepper(defs, "vc.settings.speakPos",
             () => VoiceConfig.SpeakDisplayPos,
             v => VoiceConfig.SpeakDisplayPos = Mathf.Clamp(v, 0, 4),
             () => 5,
             i => SpeakPosLabel(Mathf.Clamp(i, 0, 4)),
-            Help("speakPos", "Where talking players are highlighted. Name shows a mic icon next to the player's name in the world (the classic look); Left/Right/Top/Bottom move it to a Perfect-Comms style strip at that screen edge showing each speaker's avatar, glow and name."));
-
-        AddSlider(defs, "vc.settings.bufferDelay", "Speaker Buffer Delay",
+            Help("speakPos"));
+        AddSlider(defs, "vc.settings.bufferDelay",
             () => VoiceConfig.SpeakerBufferMs,
             v =>
             {
@@ -1140,7 +918,7 @@ public static class VoiceSettingsPanel
             },
             40f, 400f,
             v => $"<color=#22D3EE>{Mathf.RoundToInt(v)}ms</color>",
-            Help("bufferDelay", "How much audio playback waits for before starting — higher survives worse networks but you hear people later. 120ms suits most players; only raise it if voices keep cutting out."));
+            Help("bufferDelay"));
     }
 
     private static readonly string[] SpeakPosKeys =
@@ -1148,23 +926,17 @@ public static class VoiceSettingsPanel
         "vc.settings.speakPos.name", "vc.settings.speakPos.left", "vc.settings.speakPos.right",
         "vc.settings.speakPos.top", "vc.settings.speakPos.bottom",
     };
-    private static string SpeakPosLabel(int i)
-        => T(SpeakPosKeys[i], new[] { "Name", "Left", "Right", "Top", "Bottom" }[i]);
+    private static string SpeakPosLabel(int i) => T(SpeakPosKeys[i]);
 
-    // ========================================================
-    //  Tick / input / scrolling
-    // ========================================================
     public static void Tick()
     {
         if (_shell == null) return;
         if (_shell.Root == null) { Destroy(); return; }
         if (!_shown) return;
 
-        // While a rebind row captures, Esc cancels that capture instead of closing
-        // the panel (RebindRow.Tick reads it later in this same frame).
-        if (!VoiceUiKit.IsCapturingKey && Input.GetKeyDown(KeyCode.Escape))
+        if (!SettingsUi.IsCapturingKey && Input.GetKeyDown(KeyCode.Escape))
         {
-            VoiceUiKit.SwallowClick();
+            SettingsUi.SwallowClick();
             Hide();
             return;
         }
@@ -1182,9 +954,6 @@ public static class VoiceSettingsPanel
         HandleInput(scrollbarOwnsPointer);
         for (int i = 0; i < _rows.Count; i++) _rows[i].Tick(dt);
 
-        // PLAYER VOLUME rows carry a live level bar; the host feeds them only while
-        // those rows are the ones on screen (they are part of _rows, so a stale row
-        // cannot exist once this category is left or the panel is rebuilt).
         if (IsOnCategory(CatVolume)) PlayerVolumeWindow.FeedMeters(_rows);
 
         if (_rebuildRequested)
@@ -1194,8 +963,6 @@ public static class VoiceSettingsPanel
             return;
         }
 
-        // Keep the speaker-test button label honest: the chime stops on its own
-        // (VoiceDeviceTest.Tick), so rebuild the row when that flips.
         if (_speakerTestShown != VoiceDeviceTest.SpeakerPlaying)
         {
             _speakerTestShown = VoiceDeviceTest.SpeakerPlaying;
@@ -1208,8 +975,6 @@ public static class VoiceSettingsPanel
     private static void RefreshVisibilityIfChanged()
     {
         if (_rail == null) return;
-        // Never rebuild under a live drag: a joining player (volume) or a lobby count
-        // change would destroy the row the pointer is holding.
         if (_activeRow != null) return;
         var visible = CollectVisible(_rail.Selected);
         if (Signature(visible) == _visSignature) return;
@@ -1219,7 +984,7 @@ public static class VoiceSettingsPanel
     private static void ApplyPanelPresentation()
     {
         if (_shell == null) return;
-        float scale = PanelScale * VoiceUiKit.AppearScale(_animT);
+        float scale = PanelScale * SettingsUi.AppearScale(_animT);
         _shell.RootRect.localScale = new Vector3(scale, scale, 1f);
         _shell.Group.alpha = Mathf.Clamp01(_animT / 0.6f);
     }
@@ -1273,15 +1038,15 @@ public static class VoiceSettingsPanel
             return true;
         }
 
-        bool inputBusy = _activeRow != null || VoiceUiKit.IsCapturingKey;
+        bool inputBusy = _activeRow != null || SettingsUi.IsCapturingKey;
         if (inputBusy)
             _scrollTarget = _scroll;
         if (scrollbarLive && _scrollbarRoot != null && !inputBusy
-            && Input.GetMouseButtonDown(0) && VoiceUiKit.Contains(_scrollbarRoot))
+            && Input.GetMouseButtonDown(0) && SettingsUi.Contains(_scrollbarRoot))
         {
             if (!TryGetScrollbarPointerFromTop(out float pointerFromTop)) return true;
             float thumbTop = _scrollbarThumb != null ? -_scrollbarThumb.anchoredPosition.y : 0f;
-            if (_scrollbarThumb != null && VoiceUiKit.Contains(_scrollbarThumb))
+            if (_scrollbarThumb != null && SettingsUi.Contains(_scrollbarThumb))
             {
                 _scrollbarDragging = true;
                 _scrollbarDragOffset = pointerFromTop - thumbTop;
@@ -1299,7 +1064,7 @@ public static class VoiceSettingsPanel
         if (HandlePaneDrag(inputBusy))
             return true;
 
-        if (!inputBusy && VoiceUiKit.Contains(_shell.PaneClip))
+        if (!inputBusy && SettingsUi.Contains(_shell.PaneClip))
         {
             if (Input.GetMouseButtonDown(0))
                 _scrollTarget = _scroll;
@@ -1310,15 +1075,6 @@ public static class VoiceSettingsPanel
         return false;
     }
 
-    /// <summary>
-    /// Whole-pane drag scrolling (touch devices have no wheel, so on Android the page
-    /// itself must be the scroller). Rows act on press, so a press inside the pane is
-    /// deferred: released without moving it dispatches to the rows on the up frame (a
-    /// tap), moved vertically past a device-scaled threshold it becomes a scroll the
-    /// rows never see, moved horizontally past the threshold it is handed to the rows
-    /// late so sliders can still grab. Returns true while the press belongs to the page
-    /// or is still undecided, so HandleInput does not dispatch it.
-    /// </summary>
     private static bool HandlePaneDrag(bool inputBusy)
     {
         if (_shell == null)
@@ -1335,12 +1091,12 @@ public static class VoiceSettingsPanel
                 _paneDragging = false;
                 return false;
             }
-            if (VoiceUiKit.LocalPoint(_shell!.PaneClip, out var local))
+            if (SettingsUi.LocalPoint(_shell!.PaneClip, out var local))
             {
                 float dy = local.y - _paneLastLocal.y;
                 _paneLastLocal = local;
                 _scrollTarget = Mathf.Clamp(_scrollTarget + dy, 0f, MaxScroll());
-                _scroll = _scrollTarget; // direct finger follow, no easing
+                _scroll = _scrollTarget;
             }
             return true;
         }
@@ -1350,7 +1106,7 @@ public static class VoiceSettingsPanel
             if (!Input.GetMouseButton(0))
             {
                 _panePending = false;
-                DispatchPressToRows(); // tap: rows fire on the up frame
+                DispatchPressToRows();
                 return true;
             }
             float dx = Input.mousePosition.x - _paneDownX;
@@ -1360,23 +1116,21 @@ public static class VoiceSettingsPanel
             {
                 _panePending = false;
                 _paneDragging = true;
-                if (VoiceUiKit.LocalPoint(_shell.PaneClip, out var start))
+                if (SettingsUi.LocalPoint(_shell.PaneClip, out var start))
                     _paneLastLocal = start;
                 return true;
             }
             if (Mathf.Abs(dx) > threshold)
             {
                 _panePending = false;
-                DispatchPressToRows(); // horizontal control gesture (slider): hand it over
+                DispatchPressToRows();
                 return true;
             }
-            return true; // undecided: hold the press back
+            return true;
         }
 
-        // Only defer where there is something to scroll; when the content fits, keep the
-        // original immediate down-frame dispatch so taps behave exactly as before.
         if (!inputBusy && MaxScroll() > 0.5f
-            && Input.GetMouseButtonDown(0) && VoiceUiKit.Contains(_shell.PaneClip))
+            && Input.GetMouseButtonDown(0) && SettingsUi.Contains(_shell.PaneClip))
         {
             _panePending = true;
             _paneDownX = Input.mousePosition.x;
@@ -1387,14 +1141,9 @@ public static class VoiceSettingsPanel
         return false;
     }
 
-    /// <summary>
-    /// Dispatches a deferred press to the rows exactly as HandleInput does on its down
-    /// frame (rows re-check their own hit areas), then picks up any row that claims a
-    /// drag; HandleInput's up branch releases it within the same frame for taps.
-    /// </summary>
     private static void DispatchPressToRows()
     {
-        if (_shell == null || !VoiceUiKit.Contains(_shell.PaneClip)) return;
+        if (_shell == null || !SettingsUi.Contains(_shell.PaneClip)) return;
         for (int i = 0; i < _rows.Count; i++) _rows[i].OnMouseDown();
         _activeRow = FindDragging();
     }
@@ -1402,7 +1151,7 @@ public static class VoiceSettingsPanel
     private static bool TryGetScrollbarPointerFromTop(out float pointerFromTop)
     {
         pointerFromTop = 0f;
-        if (_scrollbarRoot == null || !VoiceUiKit.LocalPoint(_scrollbarRoot, out var local))
+        if (_scrollbarRoot == null || !SettingsUi.LocalPoint(_scrollbarRoot, out var local))
             return false;
         pointerFromTop = _scrollbarRoot.rect.yMax - local.y;
         return true;
@@ -1469,12 +1218,12 @@ public static class VoiceSettingsPanel
             thumbHeight);
         _scrollbarThumb.anchoredPosition = new Vector2(0f, -thumbTop);
 
-        bool hover = VoiceUiKit.Contains(_scrollbarThumb) || VoiceUiKit.Contains(_scrollbarRoot);
+        bool hover = SettingsUi.Contains(_scrollbarThumb) || SettingsUi.Contains(_scrollbarRoot);
         if (_scrollbarThumbImage != null)
         {
             Color target = _scrollbarDragging
-                ? VoiceUiKit.Accent
-                : hover ? VoiceUiKit.TextPrimary : VoiceUiKit.TextMuted;
+                ? SettingsUi.Accent
+                : hover ? SettingsUi.TextPrimary : SettingsUi.TextMuted;
             _scrollbarThumbImage.color = Color.Lerp(_scrollbarThumbImage.color, target, 0.24f);
         }
         if (_scrollbarTrackImage != null)
@@ -1502,7 +1251,7 @@ public static class VoiceSettingsPanel
         if (Input.GetMouseButtonDown(0))
         {
             if (pointerConsumed) return;
-            if (_shell == null || !VoiceUiKit.Contains(_shell.PaneClip)) return;
+            if (_shell == null || !SettingsUi.Contains(_shell.PaneClip)) return;
             for (int i = 0; i < _rows.Count; i++) _rows[i].OnMouseDown();
             _activeRow = FindDragging();
         }
@@ -1512,7 +1261,7 @@ public static class VoiceSettingsPanel
         }
     }
 
-    private static VoiceUiKit.Row? FindDragging()
+    private static SettingsUi.Row? FindDragging()
     {
         for (int i = 0; i < _rows.Count; i++)
             if (_rows[i].IsDragging) return _rows[i];
@@ -1520,10 +1269,6 @@ public static class VoiceSettingsPanel
     }
 }
 
-/// <summary>
-/// Pure scrolling math shared by the settings panel: clamping, easing and scrollbar
-/// geometry stay deterministic so the panel only owns Unity input.
-/// </summary>
 internal static class VoiceSettingsScrollPolicy
 {
     internal static float MaxScroll(float contentHeight, float viewHeight)

@@ -35,14 +35,7 @@
 
 	<Target Name="StageEmbeddedLibraries" BeforeTargets="SplitResourcesByCulture" DependsOnTargets="ResolveReferences">
 		<ItemGroup>
-			<_EmbeddedLib Include="@(ReferenceCopyLocalPaths)"
-						  Condition="'%(ReferenceCopyLocalPaths.Filename)' == 'NAudio'
-                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'NAudio.Core'
-                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'NAudio.Asio'
-                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'NAudio.Midi'
-                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'NAudio.Wasapi'
-                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'NAudio.WinMM'
-                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'Concentus'" />
+			<_EmbeddedLib Include="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.Filename)' == 'NAudio'&#xD;&#xA;                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'NAudio.Core'&#xD;&#xA;                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'NAudio.Asio'&#xD;&#xA;                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'NAudio.Midi'&#xD;&#xA;                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'NAudio.Wasapi'&#xD;&#xA;                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'NAudio.WinMM'&#xD;&#xA;                            Or '%(ReferenceCopyLocalPaths.Filename)' == 'Concentus'" />
 		</ItemGroup>
 		<ItemGroup>
 			<EmbeddedResource Include="@(_EmbeddedLib)">

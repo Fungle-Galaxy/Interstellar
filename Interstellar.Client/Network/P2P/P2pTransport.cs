@@ -9,23 +9,9 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Interstellar.Voice;
 
 namespace Interstellar.Network.P2P;
 
-// P2P media transport, direct first / relay on failure.
-//
-// One UDP socket per voice session, shared by every peer. Candidates are
-// local unicast addresses plus srflx addresses learned from STUN. Peer
-// candidates and an ephemeral ECDH key arrive over the voice server's signal
-// channel. Connectivity checks are simultaneous STUN bindings; a path is
-// validated by the first binding response. If punching burns its window (or
-// NAT fix is on from the start), a single TURN allocation is selected and
-// announced on the same signal channel; the relayed path then races the
-// direct one per peer. Media is sealed with AES-256-GCM either way.
-//
-// The receive loop is a dedicated long-running thread; all session state is
-// guarded by _lock; callbacks fire outside it.
 internal sealed class P2pTransport : IDisposable
 {
     public delegate void AudioHandler(int clientId, byte[] opus, uint counter);
@@ -53,13 +39,8 @@ internal sealed class P2pTransport : IDisposable
     private readonly AudioHandler _onAudio;
     private readonly SignalHandler _signal;
 
-    // STUN servers for srflx discovery. The server's clientPeerConfig list
-    // wins when present; the config-file list is the no-secret fallback.
     private volatile string[] _stunServers;
 
-    // TURN fallback: punch first, relay when the punch fails; under NAT fix,
-    // relay from the first packet. One allocation is shared by every peer
-    // (permissions are per peer), selected by measured latency or region.
     private readonly object _turnLock = new();
     private Turn.TurnClient? _turn;
     private bool _turnBusy;
@@ -68,8 +49,6 @@ internal sealed class P2pTransport : IDisposable
     private const int TurnSelectTimeoutMs = 4000;
     private const int TurnRetryCooldownMs = 15000;
 
-    // NAT fix: never punch, relay every peer from the start. The server's
-    // forceRelayOnly pins this on and cannot be overridden locally.
     private static bool NatFixOn => VoiceConfig.NatFix || IceConfig.ForceRelayOnly;
 
     private readonly object _lock = new();
@@ -114,11 +93,9 @@ internal sealed class P2pTransport : IDisposable
         public string? k { get; set; }
         public string[]? c { get; set; }
         public int g { get; set; }
-        // Relay address for t="turn"; never present on t="hi".
         public string? r { get; set; }
     }
 
-    // Live transport of the current room (at most one; VoiceRoom is a singleton).
     public static P2pTransport? Active { get; private set; }
 
     public P2pTransport(AudioHandler onAudio, SignalHandler signal)
@@ -129,8 +106,6 @@ internal sealed class P2pTransport : IDisposable
         Active = this;
     }
 
-    // STUN list from the server's clientPeerConfig. The config-file list is
-    // only used until this arrives. STUN has no credentials.
     public void SetStunServers()
     {
         var fromServer = IceConfig.StunServers;
@@ -141,11 +116,8 @@ internal sealed class P2pTransport : IDisposable
             if (!string.IsNullOrWhiteSpace(s) && seen.Add(s.Trim())) list.Add(s.Trim());
         if (list.Count == 0) return;
         _stunServers = list.ToArray();
-        Logger("[P2P] STUN servers from server config: " + _stunServers.Length);
     }
 
-    // Ensure a TURN allocation exists. Coalesces concurrent calls and backs
-    // off after failures instead of spinning.
     private void EnsureTurn(string reason)
     {
         if (_disposed) return;
@@ -164,8 +136,7 @@ internal sealed class P2pTransport : IDisposable
         var candidates = BuildTurnCandidates(out bool pinned);
         if (candidates.Count == 0)
         {
-            Logger("[P2P] TURN needed (" + reason + ") but no candidates — the server " +
-                   "sent none in clientPeerConfig and no local override is set");
+            Warn("[P2P] turn: no candidates");
             lock (_turnLock)
             {
                 _turnBusy = false;
@@ -174,8 +145,6 @@ internal sealed class P2pTransport : IDisposable
             return;
         }
 
-        // Race every candidate on its own socket. Allocation time is the
-        // latency measure; the fastest wins, the rest are released.
         var tasks = new Task<Turn.TurnClient?>[candidates.Count];
         for (int i = 0; i < candidates.Count; i++)
         {
@@ -203,8 +172,7 @@ internal sealed class P2pTransport : IDisposable
 
         if (best == null)
         {
-            Logger("[P2P] TURN: all " + candidates.Count + " candidate(s) failed (" +
-                   reason + ") — retrying after cooldown");
+            Warn($"[P2P] turn: {candidates.Count} failed");
             lock (_turnLock)
             {
                 _turnBusy = false;
@@ -224,16 +192,11 @@ internal sealed class P2pTransport : IDisposable
         best.OnPayload = OnTurnPayload;
         best.OnDead = OnTurnDead;
         try { prev?.Dispose(); } catch { }
-        Logger("[P2P] TURN selected " + best.Spec + " rtt=" + best.RttMs + "ms" +
-               (pinned ? " (pinned)" : "") + " (" + reason + ")");
+        Logger($"[P2P] turn {best.Spec} rtt={best.RttMs}ms {(pinned ? "pinned" : reason)}");
 
         AnnounceAndWire();
     }
 
-    // A pinned local override wins outright (no latency race). Otherwise the
-    // server's list, region-filtered when the player pinned a region and
-    // auto-pick is off; falls back to the whole list when the region has no
-    // entries rather than going silent.
     private static List<(string Url, string User, string Pass)> BuildTurnCandidates(out bool pinned)
     {
         pinned = false;
@@ -248,7 +211,6 @@ internal sealed class P2pTransport : IDisposable
 
         var turns = IceConfig.Turns;
         string region = (VoiceConfig.TurnRegion ?? "").Trim();
-        // Empty region = auto: race everything. Concrete tag = pin that region.
         bool auto = region.Length == 0;
         if (!auto && turns.Count > 0)
         {
@@ -262,7 +224,6 @@ internal sealed class P2pTransport : IDisposable
         return all;
     }
 
-    // Announce our relayed address to every peer and wire each session.
     private void AnnounceAndWire()
     {
         P2pSession[] snapshot;
@@ -291,10 +252,6 @@ internal sealed class P2pTransport : IDisposable
         _outSignals.Enqueue((s.Sid, json));
     }
 
-    // Relay wiring for one session. Permissions are needed for the peer's
-    // relayed address AND their public candidates (a peer without TURN of
-    // their own sends straight at our relayed port). The relayed address also
-    // becomes a probe target. Idempotent.
     private void WireRelayFor(P2pSession s)
     {
         var turn = _turn;
@@ -324,20 +281,18 @@ internal sealed class P2pTransport : IDisposable
         }
     }
 
-    // Packet from the TURN relay: same shapes as the plain socket, flagged so
-    // replies ride the relay back.
     private void OnTurnPayload(byte[] data, IPEndPoint from)
     {
         try { HandleDatagram(data, from, viaTurn: true); }
         catch (Exception ex)
         {
-            if (++_errors <= 5) Logger("[P2P] turn rx error: " + ex.Message);
+            if (++_errors <= 5) Warn("[P2P] turn rx: " + ex.Message);
         }
     }
 
     private void OnTurnDead()
     {
-        Logger("[P2P] TURN allocation died — releasing, reselecting");
+        Warn("[P2P] turn dead");
         Turn.TurnClient? dead;
         lock (_turnLock)
         {
@@ -347,16 +302,9 @@ internal sealed class P2pTransport : IDisposable
             _turnRetryAt = 0;
         }
         try { dead?.Dispose(); } catch { }
-        // Sessions keep PeerRelayed; the quiet-window path switch (or DeadMs
-        // re-punch) will move them onto the fresh allocation once announced.
         EnsureTurn("allocation died");
     }
 
-    // Route one raw packet. NAT fix pins everything to the relay; a session
-    // on a relay path (or a destination that is a relayed address) rides our
-    // TURN allocation; everything else stays on the direct socket. Falls
-    // through to UDP only when the relay has no channel yet — under NAT fix
-    // that drops instead, since leaking to the direct socket must never happen.
     private bool SendPathLocked(P2pSession? s, byte[] data, IPEndPoint dest, bool viaTurnHint = false)
     {
         if (data == null || data.Length == 0 || dest == null) return false;
@@ -375,8 +323,6 @@ internal sealed class P2pTransport : IDisposable
         catch { return false; }
     }
 
-    // True when ep is a TURN relayed address — ours or one a peer announced.
-    // Locks internally (re-entrant), so callable under _lock.
     private bool IsRelayedAddr(IPEndPoint? ep)
     {
         if (ep == null) return false;
@@ -406,12 +352,12 @@ internal sealed class P2pTransport : IDisposable
                     const int SioUdpConnreset = -1744830452;
                     _udp.Client.IOControl(SioUdpConnreset, new byte[] { 0 }, null!);
                 }
-                catch { /* non-Windows */ }
+                catch { }
                 _port = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
             }
             catch (Exception ex)
             {
-                Logger("[P2P] UDP socket failed: " + ex.Message);
+                Warn("[P2P] socket: " + ex.Message);
                 _udp = null;
                 return;
             }
@@ -423,7 +369,7 @@ internal sealed class P2pTransport : IDisposable
         _receiveTask = Task.Factory.StartNew(ReceiveLoop, TaskCreationOptions.LongRunning);
         _tickTimer = new Timer(_ => SafeTick(), null, TickIntervalMs, TickIntervalMs);
         _ = RefreshSrflxAsync();
-        Logger("[P2P] started port=" + _port + " stun=" + _stunServers.Length);
+        Dbg("[P2P] port " + _port);
     }
 
     public void Dispose()
@@ -482,9 +428,6 @@ internal sealed class P2pTransport : IDisposable
                 _sessions[sid] = s;
                 SendHelloLocked(s);
                 if (NatFixOn) EnsureTurn("natfix");
-                // Announce when the allocation already exists: a peer that
-                // joins after selection would otherwise never learn our
-                // relayed address.
                 if (_turn != null && _turn.Ready) SendTurnAnnounce(s);
             }
         }
@@ -544,8 +487,6 @@ internal sealed class P2pTransport : IDisposable
         catch { return; }
         if (msg == null) return;
 
-        // Peer's relayed address — same channel as HELLO, no key material, so
-        // the server's "from" alone attributes it.
         if (string.Equals(msg.t, "turn", StringComparison.Ordinal))
         {
             if (string.IsNullOrEmpty(msg.r)) return;
@@ -558,14 +499,12 @@ internal sealed class P2pTransport : IDisposable
                 ts = found;
                 ts.PeerRelayed = relayed;
                 ts.AddTarget(relayed);
-                Logger("[P2P] cid=" + ts.ClientId + " peer relayed=" + relayed);
+                Dbg($"[P2P] relay {ts.ClientId} {relayed}");
                 if (!ts.Connected && ts.PunchRoundEndsAt == 0 && ts.HasPeerHello)
                     StartPunchLocked(ts, reason: "relay target");
                 wireOurs = _turn != null && _turn.Ready;
             }
-            // Their packets can only reach us through our relay.
             EnsureTurn("peer announced relay");
-            // Answer once per peer; re-answering every announce would ping-pong.
             if (wireOurs && !ts.TurnAnnounced) SendTurnAnnounce(ts);
             WireRelayFor(ts);
             FlushSignals();
@@ -586,51 +525,46 @@ internal sealed class P2pTransport : IDisposable
         {
             lock (_lock)
             {
-            if (_disposed) return;
-            if (!_sessions.TryGetValue(fromSid, out var s) || s.Disposed) return;
+                if (_disposed) return;
+                if (!_sessions.TryGetValue(fromSid, out var s) || s.Disposed) return;
 
-            if (dirHex == ToHex(s.Crypto.DirId)) return;
+                if (dirHex == ToHex(s.Crypto.DirId)) return;
 
-            if (s.HasPeerHello && s.PeerDirHex == dirHex)
-            {
+                if (s.HasPeerHello && s.PeerDirHex == dirHex)
+                {
+                    ApplyCandidatesLocked(s, msg.c);
+                    return;
+                }
+
+                if (s.HasPeerHello)
+                {
+                    UnregisterPeerLocked(s, s.PeerDirHex);
+                    s.ResetPeerIdentity();
+                }
+
+                if (!s.Crypto.TryDerive(pub, dir)) { Warn("[P2P] key " + s.Sid); return; }
+
+                s.PeerDirId = dir;
+                s.PeerDirHex = dirHex;
+                s.PeerPublicKey = pub;
+                s.HasPeerHello = true;
+                s.Generation = msg.g;
+
+                _byPeerDir[dirHex] = s;
+                _byFlow[ToFlowId(dir)] = s;
+
                 ApplyCandidatesLocked(s, msg.c);
-                return;
-            }
+                FlushOrphansLocked(s);
 
-            if (s.HasPeerHello)
-            {
-                // Peer restarted with new key material.
-                UnregisterPeerLocked(s, s.PeerDirHex);
-                s.ResetPeerIdentity();
-            }
+                SendHelloLocked(s);
+                SendTurnAnnounce(s);
 
-            if (!s.Crypto.TryDerive(pub, dir)) { Logger("[P2P] key derive failed for " + s.Sid); return; }
-
-            s.PeerDirId = dir;
-            s.PeerDirHex = dirHex;
-            s.PeerPublicKey = pub;
-            s.HasPeerHello = true;
-            s.Generation = msg.g;
-
-            _byPeerDir[dirHex] = s;
-            _byFlow[ToFlowId(dir)] = s;
-
-            ApplyCandidatesLocked(s, msg.c);
-            FlushOrphansLocked(s);
-
-            SendHelloLocked(s);
-            // Re-announce under the new identity: their old session is gone.
-            SendTurnAnnounce(s);
-
-            if (!s.Connected && s.PunchRoundEndsAt == 0) StartPunchLocked(s, reason: "hello");
+                if (!s.Connected && s.PunchRoundEndsAt == 0) StartPunchLocked(s, reason: "hello");
             }
         }
         finally { FlushSignals(); }
     }
 
-    // The connect flow as one HUD line: TURN phase first (it blocks everything
-    // under NAT fix), then the first pending peer's step. Once every peer is
-    // up it becomes a summary of the real paths. Null when nothing to narrate.
     public string? DescribeProgress()
     {
         lock (_lock)
@@ -650,27 +584,27 @@ internal sealed class P2pTransport : IDisposable
             {
                 string up = (total - pending) + "/" + total;
                 if (relayed == total)
-                    return TranslationHelper.Get("vc.hud.p2p.allrelay", "P2P · TURN relay ") + up;
+                    return Localization.Get("vc.hud.p2p.allrelay") + up;
                 if (relayed == 0)
-                    return TranslationHelper.Get("vc.hud.p2p.alldirect", "P2P · direct ") + up;
-                return TranslationHelper.Get("vc.hud.p2p.mixed", "P2P · relay/direct ")
+                    return Localization.Get("vc.hud.p2p.alldirect") + up;
+                return Localization.Get("vc.hud.p2p.mixed")
                        + relayed + "+" + (total - relayed) + " " + up;
             }
 
             var turn = _turn;
             if (turn == null && _turnWanted)
-                return TranslationHelper.Get("vc.hud.p2p.turnwait", "TURN: waiting for server config…");
+                return Localization.Get("vc.hud.p2p.turnwait");
             if ((turn != null && !turn.Ready) || _turnBusy)
-                return TranslationHelper.Get("vc.hud.p2p.turnalloc", "TURN: allocating…");
-            return step ?? TranslationHelper.Get("vc.hud.p2p.waitpeer", "waiting for peer…");
+                return Localization.Get("vc.hud.p2p.turnalloc");
+            return step ?? Localization.Get("vc.hud.p2p.waitpeer");
         }
     }
 
     private static string PeerStep(P2pSession s)
     {
-        if (!s.HasPeerHello) return TranslationHelper.Get("vc.hud.p2p.waitpeer", "waiting for peer…");
-        if (s.PeerRelayed == null) return TranslationHelper.Get("vc.hud.p2p.announce", "exchanging relay announce…");
-        return TranslationHelper.Get("vc.hud.p2p.wiring", "binding / probing…");
+        if (!s.HasPeerHello) return Localization.Get("vc.hud.p2p.waitpeer");
+        if (s.PeerRelayed == null) return Localization.Get("vc.hud.p2p.announce");
+        return Localization.Get("vc.hud.p2p.wiring");
     }
 
     public void SendAll(byte[] opus)
@@ -690,9 +624,9 @@ internal sealed class P2pTransport : IDisposable
                 {
                     if (!SendPathLocked(s, pkt, s.Remote)) continue;
                     if (s.MediaTx++ == 0)
-                        Logger("[P2P] media tx cid=" + s.ClientId + " sid=" + s.Sid + " (first frame)");
+                        Dbg($"[P2P] tx {s.ClientId}");
                 }
-                catch { /* transient — keepalives will notice a dead path */ }
+                catch { }
             }
         }
     }
@@ -715,7 +649,7 @@ internal sealed class P2pTransport : IDisposable
             var pkt = s.Crypto.Seal(opus);
             if (pkt == null) return false;
             try { return SendPathLocked(s, pkt, s.Remote); }
-            catch { return false; } // frame is lost, never doubled
+            catch { return false; }
         }
     }
 
@@ -737,6 +671,8 @@ internal sealed class P2pTransport : IDisposable
 
     private void ReceiveLoop()
     {
+        try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
+
         while (_running)
         {
             UdpClient? udp;
@@ -753,7 +689,7 @@ internal sealed class P2pTransport : IDisposable
             try { HandleDatagram(data, from); }
             catch (Exception ex)
             {
-                if (++_errors <= 5) Logger("[P2P] recv error: " + ex.Message);
+                if (++_errors <= 5) Warn("[P2P] recv: " + ex.Message);
             }
         }
     }
@@ -783,8 +719,6 @@ internal sealed class P2pTransport : IDisposable
 
             if (p.Tcs != null)
             {
-                // STUN server query: XOR-MAPPED-ADDRESS is our own address —
-                // this is where the srflx candidate comes from.
                 if (type == StunMessage.BindingSuccess &&
                     StunMessage.TryParseBindingResponse(data, txId, out var mapped))
                     p.Tcs.TrySetResult(mapped);
@@ -794,9 +728,7 @@ internal sealed class P2pTransport : IDisposable
             }
 
             if (p.Session == null || p.Session.Disposed) return;
-            // NAT fix: only relayed answers count.
             if (NatFixOn && !viaTurn) return;
-            // Punch response: the source of this packet is the peer's address.
             if (type == StunMessage.BindingSuccess) OnPathValidated(p.Session, from, viaTurn);
             return;
         }
@@ -808,8 +740,6 @@ internal sealed class P2pTransport : IDisposable
         if (!StunMessage.TryGetTxId(data, out var reqTx)) return;
         if (!StunMessage.TryGetUsername(data, out var username)) return;
 
-        // USERNAME = <sender dirId hex>:<their view of us> — attributes the
-        // probe to a session before any path is validated.
         var senderHex = username.Split(':')[0].ToLowerInvariant();
         byte[]? senderDir = FromHex(senderHex);
 
@@ -829,8 +759,6 @@ internal sealed class P2pTransport : IDisposable
             }
         }
 
-        // Probe from an address we hold no permission for: open the relay
-        // path, or neither the answer nor anything after it can ride back.
         if (viaTurn && !s.Connected) _turn?.PreparePeer(from);
 
         byte[] response;
@@ -849,11 +777,9 @@ internal sealed class P2pTransport : IDisposable
         lock (_lock)
         {
             if (_disposed) return;
-            // NAT fix: relay only.
             if (NatFixOn && !viaTurn) return;
             if (!_byFlow.TryGetValue(flow, out s))
             {
-                // Their HELLO is still in flight; hold briefly and retry.
                 if (_orphans.Count < MaxOrphans)
                     _orphans.Add((data, from, now));
                 return;
@@ -867,8 +793,6 @@ internal sealed class P2pTransport : IDisposable
         {
             if (s.Disposed || _disposed) return;
             if (NatFixOn && !viaTurn) return;
-            // On the relay when the packet came through our TURN allocation or
-            // its source is a relayed address — either way replies ride back.
             bool relayPath = viaTurn || IsRelayedAddr(from);
             if (!s.Connected)
             {
@@ -880,17 +804,17 @@ internal sealed class P2pTransport : IDisposable
                 s.LastInbound = now;
                 s.ViaRelay = relayPath;
             }
-            else if (IsPrivateUpgrade(s.Remote, from) || now - s.LastInbound > PathQuietMs)
+            else if ((s.Remote != null && IsPrivateUpgrade(s.Remote, from)) || now - s.LastInbound > PathQuietMs)
             {
                 AdoptPathLocked(s, from, reason: "authenticated frame (path switch)", relayPath);
                 s.LastInbound = now;
             }
             if (s.MediaFrames++ == 0)
-                Logger("[P2P] media rx cid=" + s.ClientId + " sid=" + s.Sid + " (first frame)");
+                Dbg($"[P2P] rx {s.ClientId}");
         }
 
         try { _onAudio(s.ClientId, payload, counter); }
-        catch { /* decoder must never take the receive loop down */ }
+        catch { }
     }
 
     private void OnPathValidated(P2pSession s, IPEndPoint from, bool viaTurn = false)
@@ -903,7 +827,7 @@ internal sealed class P2pTransport : IDisposable
             bool relayPath = viaTurn || IsRelayedAddr(from);
             if (s.Connected && !EqualsAddress(s.Remote, from))
             {
-                if (!IsPrivateUpgrade(s.Remote, from) && now - s.LastInbound <= PathQuietMs)
+                if (s.Remote != null && !IsPrivateUpgrade(s.Remote, from) && now - s.LastInbound <= PathQuietMs)
                     return;
                 AdoptPathLocked(s, from, reason: "binding response (path switch)", relayPath);
             }
@@ -929,7 +853,7 @@ internal sealed class P2pTransport : IDisposable
             {
                 if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal) return true;
                 var b6 = ip.GetAddressBytes();
-                return (b6[0] & 0xFE) == 0xFC; // ULA fc00::/7
+                return (b6[0] & 0xFE) == 0xFC;
             }
             var b = ip.GetAddressBytes();
             return b[0] == 10
@@ -951,8 +875,7 @@ internal sealed class P2pTransport : IDisposable
         s.ViaRelay = relayPath;
         s.LastOutbound = Environment.TickCount64;
         if (changed)
-            Logger("[P2P] connected cid=" + s.ClientId + " sid=" + s.Sid + " via " + from +
-                   (relayPath ? " [TURN]" : "") + " (" + reason + ")");
+            Logger($"[P2P] {s.ClientId} via {from}{(relayPath ? " turn" : "")} {reason}");
     }
 
     private void StartPunchLocked(P2pSession s, string reason)
@@ -974,7 +897,7 @@ internal sealed class P2pTransport : IDisposable
         try { Tick(); }
         catch (Exception ex)
         {
-            if (++_errors <= 5) Logger("[P2P] tick error: " + ex.Message);
+            if (++_errors <= 5) Warn("[P2P] tick: " + ex.Message);
         }
     }
 
@@ -990,14 +913,11 @@ internal sealed class P2pTransport : IDisposable
             _localAt = now;
             if (RefreshLocalCandidates())
             {
-                Logger("[P2P] local addresses changed (network change) — re-announcing");
+                Dbg("[P2P] network changed");
                 ResendHellos();
             }
         }
 
-        // NAT fix can be flipped mid-session: start the relay the moment it is
-        // on, so a running room moves onto the relay within seconds instead of
-        // sitting silent until the 45s dead-path re-punch fires.
         if (NatFixOn && (_turn == null || !_turn.Ready)) EnsureTurn("natfix");
 
         UdpClient? udp;
@@ -1009,80 +929,72 @@ internal sealed class P2pTransport : IDisposable
                 udp = _udp;
                 if (udp == null) return;
 
-            PrunePendingLocked(now);
+                PrunePendingLocked(now);
 
-            foreach (var s in _sessions.Values)
-            {
-                if (s.Disposed) continue;
-
-                if (s.Connected)
+                foreach (var s in _sessions.Values)
                 {
-                    if (now - s.LastInbound > DeadMs)
+                    if (s.Disposed) continue;
+
+                    if (s.Connected)
                     {
-                        Logger("[P2P] path dead cid=" + s.ClientId +
-                               " (no inbound for " + (now - s.LastInbound) + "ms) — re-punching");
-                        StartPunchLocked(s, reason: "path dead");
+                        if (now - s.LastInbound > DeadMs)
+                        {
+                            Dbg($"[P2P] dead {s.ClientId}");
+                            StartPunchLocked(s, reason: "path dead");
+                            continue;
+                        }
+                        if (now - s.LastOutbound >= KeepAliveMs)
+                        {
+                            s.LastOutbound = now;
+                            if (s.Remote != null)
+                            {
+                                var dest = s.Remote;
+                                if (NatFixOn && !s.ViaRelay && s.PeerRelayed != null)
+                                    dest = s.PeerRelayed;
+                                ProbeLocked(s, dest);
+                            }
+                        }
                         continue;
                     }
-                    if (now - s.LastOutbound >= KeepAliveMs)
-                    {
-                        s.LastOutbound = now;
-                        if (s.Remote != null)
-                        {
-                            // Under NAT fix a session parked on its old direct
-                            // path is unreachable: aim the keepalive at their
-                            // relayed address instead, so the response validates
-                            // the relay path and the session adopts it.
-                            var dest = s.Remote;
-                            if (NatFixOn && !s.ViaRelay && s.PeerRelayed != null)
-                                dest = s.PeerRelayed;
-                            ProbeLocked(s, dest);
-                        }
-                    }
-                    continue;
-                }
 
-                if (!s.HasPeerHello || s.Targets.Count == 0)
-                {
+                    if (!s.HasPeerHello || s.Targets.Count == 0)
+                    {
+                        if (s.HelloCount < HelloMaxCount && now - s.LastHelloAt >= HelloResendMs)
+                            SendHelloLocked(s);
+                        continue;
+                    }
+
                     if (s.HelloCount < HelloMaxCount && now - s.LastHelloAt >= HelloResendMs)
                         SendHelloLocked(s);
-                    continue;
-                }
 
-                if (s.HelloCount < HelloMaxCount && now - s.LastHelloAt >= HelloResendMs)
-                    SendHelloLocked(s);
+                    if (now > s.PunchRoundEndsAt)
+                    {
+                        s.PunchRound++;
+                        int backoff = Math.Min(PunchRetryMaxBackoffMs,
+                            PunchRetryMinBackoffMs + s.PunchRound * 2000);
+                        s.PunchRoundEndsAt = now + PunchWindowMs + backoff;
+                        Dbg("[P2P] punch attempt " + s.PunchRound + " cid=" + s.ClientId +
+                            " still trying (targets=" + s.Targets.Count +
+                            " tx=" + s.Probes + " rx=" + s.StunRx + " all=" + _stunRxAny + ")");
+                        if (s.PunchRound >= 1) EnsureTurn("punch failed");
+                    }
 
-                if (now > s.PunchRoundEndsAt)
-                {
-                    s.PunchRound++;
-                    int backoff = Math.Min(PunchRetryMaxBackoffMs,
-                        PunchRetryMinBackoffMs + s.PunchRound * 2000);
-                    s.PunchRoundEndsAt = now + PunchWindowMs + backoff;
-                    Dbg("[P2P] punch attempt " + s.PunchRound + " cid=" + s.ClientId +
-                        " still trying (targets=" + s.Targets.Count +
-                        " tx=" + s.Probes + " rx=" + s.StunRx + " all=" + _stunRxAny + ")");
-                    // Direct punch had its window: bring the relay up now.
-                    if (s.PunchRound >= 1) EnsureTurn("punch failed");
-                }
+                    if (NatFixOn)
+                    {
+                        EnsureTurn("natfix");
+                        if (_turn == null || !_turn.Ready) continue;
+                        if (now < s.NextProbeAt) continue;
+                        s.NextProbeAt = now + ProbeIntervalMs;
+                        if (s.PeerRelayed != null) ProbeLocked(s, s.PeerRelayed);
+                        continue;
+                    }
 
-                if (NatFixOn)
-                {
-                    // NAT fix: never probe a direct address. Only the relayed
-                    // target, and only once our own allocation exists.
-                    EnsureTurn("natfix");
-                    if (_turn == null || !_turn.Ready) continue;
                     if (now < s.NextProbeAt) continue;
                     s.NextProbeAt = now + ProbeIntervalMs;
-                    if (s.PeerRelayed != null) ProbeLocked(s, s.PeerRelayed);
-                    continue;
+                    for (int i = 0; i < s.Targets.Count && i < MaxTargets; i++)
+                        ProbeLocked(s, s.Targets[i]);
                 }
-
-                if (now < s.NextProbeAt) continue;
-                s.NextProbeAt = now + ProbeIntervalMs;
-                for (int i = 0; i < s.Targets.Count && i < MaxTargets; i++)
-                    ProbeLocked(s, s.Targets[i]);
             }
-        }
         }
         finally { FlushSignals(); }
     }
@@ -1099,7 +1011,6 @@ internal sealed class P2pTransport : IDisposable
 
         s.Probes++;
         _pending[ToHex(txId)] = new Pending { Dest = dest, Session = s, SentAt = Environment.TickCount64 };
-        // Routed, not raw: relay-path destinations ride the TURN allocation.
         if (!SendPathLocked(s, req, dest)) _pending.Remove(ToHex(txId));
     }
 
@@ -1142,7 +1053,7 @@ internal sealed class P2pTransport : IDisposable
         while (_outSignals.TryDequeue(out var item))
         {
             try { _signal(item.Sid, item.Json); }
-            catch (Exception ex) { Logger("[P2P] signal out failed: " + ex.Message); }
+            catch (Exception ex) { Warn("[P2P] signal: " + ex.Message); }
         }
     }
 
@@ -1175,8 +1086,6 @@ internal sealed class P2pTransport : IDisposable
         }
         else
         {
-            // They moved: give the in-progress round a fresh window rather
-            // than letting it time out on stale addresses.
             s.PunchRoundEndsAt = now + PunchWindowMs;
             s.NextProbeAt = now;
         }
@@ -1189,7 +1098,7 @@ internal sealed class P2pTransport : IDisposable
         if (ep.Port <= 0 || ep.Address.Equals(IPAddress.Any) ||
             ep.Address.Equals(IPAddress.IPv6Any) || ep.Address.IsIPv6LinkLocal)
             return null;
-        if (ep.Address.GetAddressBytes()[0] == 0) return null; // 0/8, ::, unspecified
+        if (ep.Address.GetAddressBytes()[0] == 0) return null;
         return ep;
     }
 
@@ -1205,7 +1114,6 @@ internal sealed class P2pTransport : IDisposable
             if (f != flow) continue;
             _orphans.RemoveAt(i);
             _byFlow[flow] = s;
-            // Decrypt + deliver outside this lock via the normal media path.
             Task.Run(() => HandleOrphan(pkt, from));
         }
     }
@@ -1225,7 +1133,7 @@ internal sealed class P2pTransport : IDisposable
                 if (!s.Connected) AdoptPathLocked(s, from, reason: "buffered frame");
                 s.LastInbound = Environment.TickCount64;
                 if (s.MediaFrames++ == 0)
-                    Logger("[P2P] media rx cid=" + s.ClientId + " sid=" + s.Sid + " (first frame, buffered)");
+                    Dbg($"[P2P] rx {s.ClientId} buffered");
             }
             _onAudio(s.ClientId, payload, counter);
         }
@@ -1278,7 +1186,7 @@ internal sealed class P2pTransport : IDisposable
                 }
             }
         }
-        catch { /* platform quirk */ }
+        catch { }
 
         list.Add(new IPEndPoint(IPAddress.Loopback, _port));
 
@@ -1317,7 +1225,7 @@ internal sealed class P2pTransport : IDisposable
 
             int answered = 0;
             foreach (var r in results) if (r != null) answered++;
-            Logger("[P2P] STUN answers " + answered + "/" + servers.Length);
+            Dbg($"[P2P] stun {answered}/{servers.Length}");
 
             bool changed = false;
             lock (_lock)
@@ -1325,9 +1233,6 @@ internal sealed class P2pTransport : IDisposable
                 _srflxAt = Environment.TickCount64;
                 if (found.Count > 0)
                 {
-                    // Replace, don't accumulate: the public mapping can move
-                    // mid-session, and a stale entry crowds out the fresh one
-                    // from the peer's MaxTargets budget.
                     changed = _srflx.Count != found.Count;
                     if (!changed)
                         foreach (var ep in found)
@@ -1341,7 +1246,7 @@ internal sealed class P2pTransport : IDisposable
 
             if (changed)
             {
-                Logger("[P2P] srflx candidates: " + string.Join(", ", found.Select(f => f.ToString())));
+                Dbg("[P2P] srflx " + string.Join(" ", found));
                 ResendHellos();
             }
         }
@@ -1361,7 +1266,7 @@ internal sealed class P2pTransport : IDisposable
             else changed = false;
         }
         if (!changed) return;
-        Logger("[P2P] srflx candidate: " + ep);
+        Dbg("[P2P] srflx " + ep);
         ResendHellos();
     }
 
@@ -1411,7 +1316,7 @@ internal sealed class P2pTransport : IDisposable
 
             if (mapped != null && IsUsefulSrflx(mapped))
             {
-                Dbg("[P2P] STUN " + host + ":" + port + " → " + mapped);
+                Dbg("[P2P] stun " + host + ":" + port + " -> " + mapped);
                 PublishSrflx(mapped);
                 return mapped;
             }
@@ -1442,7 +1347,6 @@ internal sealed class P2pTransport : IDisposable
             if (s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) { s = s.Substring(prefix.Length); break; }
         if (s.Length == 0) return false;
 
-        // IPv6 literal "[2001:db8::1]:3478"
         if (s.StartsWith('['))
         {
             int close = s.IndexOf(']');
@@ -1514,13 +1418,18 @@ internal sealed class P2pTransport : IDisposable
     private static void Logger(string msg)
     {
         try { InterstellarPlugin.Logger?.LogInfo(msg); }
-        catch { /* teardown */ }
+        catch { }
     }
 
-    // Per-server / per-packet chatter; goes to BepInEx/LogOutput.log only.
     private static void Dbg(string msg)
     {
         try { InterstellarPlugin.Logger?.LogDebug(msg); }
-        catch { /* teardown */ }
+        catch { }
+    }
+
+    private static void Warn(string msg)
+    {
+        try { InterstellarPlugin.Logger?.LogWarning(msg); }
+        catch { }
     }
 }

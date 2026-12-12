@@ -44,9 +44,7 @@ internal sealed class TurnClient : IDisposable
     private const int RefreshSafetySec = 60;
     private const int MaxRefreshFailures = 3;
 
-    // Inbound payload + observed source, delivered like a P2P datagram.
     public Action<byte[], IPEndPoint>? OnPayload;
-    // Allocation is dead — transport re-selects.
     public Action? OnDead;
 
     public readonly string Spec;
@@ -103,7 +101,6 @@ internal sealed class TurnClient : IDisposable
         _pass = pass;
     }
 
-    // "turn:host:port[?transport=udp]". TLS and TCP are rejected.
     public static bool TryParseSpec(string spec, out string host, out int port)
     {
         host = "";
@@ -131,7 +128,7 @@ internal sealed class TurnClient : IDisposable
         if (s.StartsWith("stun", StringComparison.OrdinalIgnoreCase)) return false;
         if (s.Length == 0) return false;
 
-        if (s.StartsWith('[')) // [2001:db8::1]:3478
+        if (s.StartsWith('['))
         {
             int close = s.IndexOf(']');
             if (close <= 1) return false;
@@ -157,7 +154,6 @@ internal sealed class TurnClient : IDisposable
         return true;
     }
 
-    // Resolve + Allocate with an overall deadline. Returns null on any failure.
     public static async Task<TurnClient?> AllocateAsync(
         string spec, string user, string pass, int timeoutMs)
     {
@@ -200,7 +196,7 @@ internal sealed class TurnClient : IDisposable
                 const int SioUdpConnreset = -1744830452;
                 _udp.Client.IOControl(SioUdpConnreset, new byte[] { 0 }, null!);
             }
-            catch { /* non-Windows */ }
+            catch { }
             _running = true;
         }
         catch { return false; }
@@ -210,8 +206,6 @@ internal sealed class TurnClient : IDisposable
         var sw = Stopwatch.StartNew();
         var deadline = Environment.TickCount64 + timeoutMs;
 
-        // Anonymous allocate — grab REALM/NONCE from a 401 challenge.
-        // Servers with no auth answer 200 directly.
         var resp = await TransactionAsync(BuildAllocate(auth: false), deadline);
         if (resp == null) return false;
         if (resp.Type != TAllocateOk)
@@ -221,11 +215,10 @@ internal sealed class TurnClient : IDisposable
                 || !TakeAuthAttrs(resp))
             {
                 if (resp.Type == (TAllocate | 0x0110))
-                    Log("[TURN] " + Spec + " allocate rejected: " + resp.ErrorCode);
+                    Warn("[TURN] " + Spec + " allocate " + resp.ErrorCode);
                 return false;
             }
 
-            // Authenticated allocate. Stale nonce gets one fresh retry.
             resp = await TransactionAsync(BuildAllocate(auth: true), deadline);
             if (resp != null && resp.Type == (TAllocate | 0x0110) && resp.ErrorCode == 438
                 && TakeAuthAttrs(resp))
@@ -233,7 +226,7 @@ internal sealed class TurnClient : IDisposable
             if (resp == null || resp.Type != TAllocateOk)
             {
                 if (resp != null && resp.Type == (TAllocate | 0x0110))
-                    Log("[TURN] " + Spec + " allocate rejected: " + resp.ErrorCode);
+                    Warn("[TURN] " + Spec + " allocate " + resp.ErrorCode);
                 return false;
             }
         }
@@ -241,7 +234,7 @@ internal sealed class TurnClient : IDisposable
         var relayed = ParseXorAddress(resp, AXorRelayedAddress);
         if (relayed == null)
         {
-            Log("[TURN] " + Spec + " answer has no XOR-RELAYED-ADDRESS");
+            Warn("[TURN] " + Spec + " no relay");
             return false;
         }
         if (resp.Alts.TryGetValue(ALifetime, out var lt) && lt.Length >= 4)
@@ -266,7 +259,6 @@ internal sealed class TurnClient : IDisposable
     public bool Ready => _ready && _relayed != null;
     public long RttMs => _rttMs;
 
-    // CreatePermission + ChannelBind for a peer. Idempotent, fire-and-forget.
     public void PreparePeer(IPEndPoint peer)
     {
         if (peer == null || !Ready) return;
@@ -277,8 +269,6 @@ internal sealed class TurnClient : IDisposable
         });
     }
 
-    // Send one payload through the relay. False if no channel is bound yet —
-    // caller should fall back to the direct path for this frame.
     public bool Send(byte[] data, IPEndPoint dest)
     {
         if (data == null || data.Length == 0 || dest == null) return false;
@@ -302,26 +292,18 @@ internal sealed class TurnClient : IDisposable
         if (frame != null)
         {
             if (Interlocked.Exchange(ref _sentLogged, 1) == 0)
-                Log("[TURN] " + Spec + " first ChannelData ch=0x" + boundCh.ToString("X4")
-                    + " -> " + dest + " len=" + data.Length);
-            // ChannelData always goes to the TURN server; the channel number
-            // inside the frame does the demux. Sending it to the peer's
-            // relayed port silently drops every packet.
+                Dbg("[TURN] " + Spec + " tx " + dest);
             try { _udp!.Send(frame, frame.Length, _server); return true; }
             catch (Exception ex)
             {
                 if (Interlocked.Increment(ref _sendFailLogged) <= 5)
-                    Log("[TURN] " + Spec + " ChannelData send failed: " + ex.Message);
+                    Warn("[TURN] " + Spec + " send: " + ex.Message);
                 return false;
             }
         }
         if (Interlocked.Exchange(ref _chanMissLogged, 1) == 0)
-            Log("[TURN] " + Spec + " no live channel for " + dest
-                + " (peers=" + _peers.Count + ") — Send indication fallback");
+            Dbg("[TURN] " + Spec + " no channel");
 
-        // No bound channel — fall back to Send indication (RFC 5766 §6).
-        // Some servers refuse ChannelBind with 400 while CreatePermission
-        // succeeds; without this fallback every packet is dropped silently.
         var key = _key;
         if (key == null || _nonce.Length == 0) return false;
         byte[] ind;
@@ -346,7 +328,7 @@ internal sealed class TurnClient : IDisposable
         if (resp == null || resp.Type != TCreatePermissionOk)
         {
             if (resp != null && resp.Type == (TCreatePermission | 0x0110))
-                Log("[TURN] " + Spec + " permission " + peer + " rejected: " + resp.ErrorCode);
+                Dbg("[TURN] " + Spec + " permission " + resp.ErrorCode);
             return false;
         }
         lock (_lock)
@@ -369,8 +351,6 @@ internal sealed class TurnClient : IDisposable
             if (_peers.TryGetValue(key, out var existing) && existing.Channel != 0
                 && existing.ChanExpiresAt > Environment.TickCount64)
                 return true;
-            // A bind for this peer is already in flight — a second one would
-            // race with a fresh channel number.
             if (!_bindPending.Add(key)) return true;
             channel = _nextChannel++;
             if (_nextChannel > 0x7FFF) _nextChannel = ChannelBase;
@@ -386,19 +366,9 @@ internal sealed class TurnClient : IDisposable
             var resp = await SendAuthedAsync(TChannelBind, attrs);
             if (resp == null || resp.Type != TChannelBindOk)
             {
-                // Only log the first failure — otherwise every peer on every
-                // tick spams the log. Send indications keep working.
                 if (Interlocked.Exchange(ref _chanBindRejectedLogged, 1) == 0)
-                {
-                    Log("[TURN] " + Spec + " channelbind " + peer + " rejected: " +
-                        (resp != null ? resp.ErrorCode.ToString() : "timeout") +
-                        " — using Send indications instead");
-                    Log("[TURN] chbind-diag channel=0x" + channel.ToString("X4") +
-                        " cn-value=" + Hex(ChannelNumberValue(channel)) +
-                        " peer-value=" + Hex(XorAddressValue(peer, EmptyTx)) +
-                        " req=" + Hex(BuildAuthenticated(TChannelBind, attrs)) +
-                        " resp=" + (resp != null ? Hex(resp.Raw) : "null"));
-                }
+                    Dbg("[TURN] " + Spec + " bind " +
+                        (resp != null ? resp.ErrorCode.ToString() : "timeout"));
                 return false;
             }
             lock (_lock)
@@ -421,14 +391,13 @@ internal sealed class TurnClient : IDisposable
     private void SafeMaintain()
     {
         try { Maintain(); }
-        catch { /* never let a timer exception kill the loop */ }
+        catch { }
     }
 
     private void Maintain()
     {
         if (!_ready || _disposed) return;
 
-        // Refresh the allocation.
         _ = Task.Run(async () =>
         {
             var resp = await SendAuthedAsync(TRefresh,
@@ -442,13 +411,12 @@ internal sealed class TurnClient : IDisposable
             }
             else if (Interlocked.Increment(ref _refreshFailures) >= MaxRefreshFailures)
             {
-                Log("[TURN] " + Spec + " refresh failing — allocation considered dead");
+                Warn("[TURN] " + Spec + " refresh failed");
                 _ready = false;
                 try { OnDead?.Invoke(); } catch { }
             }
         });
 
-        // Re-arm permissions/channels close to expiry.
         List<PeerState>? due = null;
         long now = Environment.TickCount64;
         lock (_lock)
@@ -473,7 +441,7 @@ internal sealed class TurnClient : IDisposable
     {
         var attrs = new List<(ushort, byte[])>
         {
-            (ARequestedTransport, new byte[] { 17, 0, 0, 0 }), // UDP
+            (ARequestedTransport, new byte[] { 17, 0, 0, 0 }),
         };
         return auth ? BuildAuthenticated(TAllocate, attrs) : Build(TAllocate, attrs, null);
     }
@@ -531,7 +499,7 @@ internal sealed class TurnClient : IDisposable
                     var got = await tx.Tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(wait));
                     return got;
                 }
-                catch (TimeoutException) { /* retransmit, same txid */ }
+                catch (TimeoutException) { }
                 if (tx.Tcs.Task.IsCompleted) return await tx.Tcs.Task;
             }
             return null;
@@ -542,7 +510,6 @@ internal sealed class TurnClient : IDisposable
         }
     }
 
-    // Pull REALM/NONCE off a 401/438 and re-derive the key.
     private bool TakeAuthAttrs(TurnMsg resp)
     {
         if (resp.Alts.TryGetValue(ARealm, out var realm) && realm.Length > 0
@@ -572,7 +539,7 @@ internal sealed class TurnClient : IDisposable
             catch { if (!_running) break; continue; }
 
             try { HandleDatagram(data); }
-            catch { /* one bad packet must not kill the loop */ }
+            catch { }
         }
     }
 
@@ -580,7 +547,6 @@ internal sealed class TurnClient : IDisposable
     {
         if (d.Length < 4) return;
 
-        // ChannelData: 0b01xxxxxx. Channel number is 0x4000..0x7FFF on the wire.
         if ((d[0] & 0xC0) == 0x40)
         {
             if (d.Length < 4) return;
@@ -594,8 +560,7 @@ internal sealed class TurnClient : IDisposable
                     if (st.Channel == channel) { peer = st.Ep; break; }
             }
             if (Interlocked.Exchange(ref _rxLogged, 1) == 0)
-                Log("[TURN] " + Spec + " first inbound ChannelData ch=0x" + channel.ToString("X4")
-                    + " len=" + len + (peer == null ? " (no bound peer — dropped)" : " from " + peer));
+                Dbg("[TURN] " + Spec + " rx " + peer);
             if (peer == null) return;
             var payload = new byte[len];
             Buffer.BlockCopy(d, 4, payload, 0, len);
@@ -624,15 +589,14 @@ internal sealed class TurnClient : IDisposable
         if (peerAddr == null) return;
         if (!m.Alts.TryGetValue(AData, out var indPayload) || indPayload.Length == 0) return;
         if (Interlocked.Exchange(ref _rxLogged, 1) == 0)
-            Log("[TURN] " + Spec + " first inbound Data Indication from " + peerAddr
-                + " len=" + indPayload.Length);
+            Dbg("[TURN] " + Spec + " rx " + peerAddr);
         Deliver(indPayload, peerAddr);
     }
 
     private void Deliver(byte[] payload, IPEndPoint from)
     {
         try { OnPayload?.Invoke(payload, from); }
-        catch { /* handler must not take the loop down */ }
+        catch { }
     }
 
     private static bool StunLike(byte[] d)
@@ -669,15 +633,12 @@ internal sealed class TurnClient : IDisposable
             Buffer.BlockCopy(d, vOff, val, 0, len);
             if (!m.Alts.ContainsKey(at)) m.Alts[at] = val;
             if (at == AErrorCode && len >= 4)
-                // ERROR-CODE: class * 100 + number. 401 = class 4 / number 1.
                 m.ErrorCode = ((val[2] & 0x07) * 100) + val[3];
             off = (vOff + len + 3) & ~3;
         }
         return m;
     }
 
-    // Build a STUN message. If miKey is given, MESSAGE-INTEGRITY is appended
-    // last (length field patched to cover it, HMAC over everything before it).
     private static byte[] Build(ushort type, List<(ushort, byte[])> attrs, byte[]? miKey)
     {
         var txId = new byte[TxIdLen];
@@ -715,7 +676,6 @@ internal sealed class TurnClient : IDisposable
 
         if (miKey != null)
         {
-            // HMAC over header+body, where header already covers the MI attr.
             using var hmac = new HMACSHA1(miKey);
             var digest = hmac.ComputeHash(m.AsSpan(0, off).ToArray());
             m[off] = (byte)(AMessageIntegrity >> 8);
@@ -729,7 +689,6 @@ internal sealed class TurnClient : IDisposable
 
     private static readonly byte[] EmptyTx = new byte[TxIdLen];
 
-    // CHANNEL-NUMBER: [2-byte channel][2-byte RFFU=0].
     private static byte[] ChannelNumberValue(ushort channel)
         => new[] { (byte)(channel >> 8), (byte)channel, (byte)0, (byte)0 };
 
@@ -796,17 +755,16 @@ internal sealed class TurnClient : IDisposable
         return sb.ToString();
     }
 
-    private static void Log(string msg)
-    {
-        try { InterstellarPlugin.Logger?.LogInfo(msg); }
-        catch { /* teardown */ }
-    }
-
-    // Chatty per-allocation detail; goes to BepInEx/LogOutput.log on demand.
     private static void Dbg(string msg)
     {
         try { InterstellarPlugin.Logger?.LogDebug(msg); }
-        catch { /* teardown */ }
+        catch { }
+    }
+
+    private static void Warn(string msg)
+    {
+        try { InterstellarPlugin.Logger?.LogWarning(msg); }
+        catch { }
     }
 
     public void Dispose()
@@ -817,7 +775,6 @@ internal sealed class TurnClient : IDisposable
             _disposed = true;
             _running = false;
         }
-        // Best-effort deallocate — Refresh with LIFETIME=0, no wait.
         try
         {
             if (_ready && _udp != null)
@@ -827,7 +784,7 @@ internal sealed class TurnClient : IDisposable
                 _udp.Send(msg, msg.Length, _server);
             }
         }
-        catch { /* going away anyway */ }
+        catch { }
 
         try { _maintain?.Dispose(); } catch { }
         _maintain = null;

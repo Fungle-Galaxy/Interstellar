@@ -5,20 +5,6 @@ using System.Text;
 
 namespace Interstellar.Network.P2P;
 
-/// <summary>
-/// Minimal RFC 5389 STUN codec — just enough to
-///   1. discover our server-reflexive address (a bunch of STUN servers are queried,
-///      whichever answers gives us a public candidate), and
-///   2. prove a UDP path works in both directions, which is the actual hole punch.
-///
-/// Deliberately NOT an ICE/TURN implementation: there is no relay fallback by
-/// design — if no path opens, that peer simply has no audio.
-///
-/// No MESSAGE-INTEGRITY / FINGERPRINT attributes: this is a connectivity probe
-/// between two Interstellar clients over an already authenticated signalling
-/// channel (the peer's candidates arrive over the voice server's "signal" event),
-/// so integrity is provided by the media packet's AEAD instead.
-/// </summary>
 internal static class StunMessage
 {
     public const ushort BindingRequest = 0x0001;
@@ -34,8 +20,6 @@ internal static class StunMessage
     private const ushort AttrMappedAddress = 0x0001;
     private const ushort AttrXorMappedAddress = 0x0020;
 
-    /// <summary>True when the datagram looks like a STUN message (top two bits clear
-    /// and the RFC 5389 magic cookie present). Media packets always set the high bit.</summary>
     public static bool IsStun(ReadOnlySpan<byte> d)
         => d.Length >= HeaderLen
            && (d[0] & 0xC0) == 0
@@ -51,9 +35,6 @@ internal static class StunMessage
         return id;
     }
 
-    /// <summary>Binding request carrying an optional USERNAME attribute whose value is
-    /// the sender's 4-byte directory id (hex) so the receiver can attribute the probe
-    /// to a session before any media has flowed.</summary>
     public static byte[] BuildBindingRequest(ReadOnlySpan<byte> txId, string? username)
     {
         int userBytes = string.IsNullOrEmpty(username) ? 0 : Encoding.UTF8.GetByteCount(username!);
@@ -70,8 +51,6 @@ internal static class StunMessage
         return m;
     }
 
-    /// <summary>Binding success carrying XOR-MAPPED-ADDRESS = the requester's address
-    /// as we observed it (their peer-reflexive candidate).</summary>
     public static byte[] BuildBindingResponse(ReadOnlySpan<byte> txId, IPEndPoint mapped)
     {
         bool v4 = mapped.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork;
@@ -105,9 +84,6 @@ internal static class StunMessage
         return m;
     }
 
-    /// <summary>Parse a binding response. When <paramref name="expectedTxId"/> is given,
-    /// only that transaction is accepted (the transaction table already guarantees it,
-    /// this is a second check). Falls back to MAPPED-ADDRESS for old RFC 3489 servers.</summary>
     public static bool TryParseBindingResponse(
         ReadOnlySpan<byte> m, ReadOnlySpan<byte> expectedTxId, out IPEndPoint mapped)
     {
@@ -129,7 +105,6 @@ internal static class StunMessage
         return false;
     }
 
-    /// <summary>Read USERNAME off an inbound request (used to attribute the probe).</summary>
     public static bool TryGetUsername(ReadOnlySpan<byte> m, out string username)
     {
         username = string.Empty;
@@ -150,8 +125,6 @@ internal static class StunMessage
         txId = m.Slice(8, TxIdLen).ToArray();
         return true;
     }
-
-    // ── internals ────────────────────────────────────────────────────────────
 
     private static void WriteHeader(byte[] m, ushort type, int attrLen, ReadOnlySpan<byte> txId)
     {

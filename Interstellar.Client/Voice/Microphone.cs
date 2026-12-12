@@ -1,6 +1,5 @@
 #pragma warning disable CS8618, CS8602, CS8603, CS8604
 using Concentus;
-using Interstellar.Network;
 using NAudio.Wave;
 using System;
 using System.Collections.Generic;
@@ -12,13 +11,6 @@ namespace Interstellar.Voice;
 
 internal interface IMicrophoneContext
 {
-    /// <summary>
-    /// Called when audio data should be sent.
-    /// </summary>
-    /// <param name="buffer"></param>
-    /// <param name="offset"></param>
-    /// <param name="count"></param>
-    //void OnAudioSent(float[] buffer, int offset, int count);
 
     void SendAudio(float[] samples, int samplesLength, double samplesMilliseconds, float coeff);
 }
@@ -29,9 +21,6 @@ public interface IMicrophone
 
     void SetVolume(float volume);
     float Level { get; }
-    /// <summary>
-    /// Called when recording ends.
-    /// </summary>
     internal void Close();
 }
 
@@ -49,60 +38,62 @@ public class ManualMicrophone : IMicrophone
     void IMicrophone.Close() => context = null;
 
     private float volume = 1.0f;
-    void IMicrophone.SetVolume(float volume) => this.volume = Math.Clamp(volume, 0.0f, 1.0f);
+    void IMicrophone.SetVolume(float volume) => this.volume = Math.Clamp(volume, 0.0f, 3.0f);
 
-
-    // Always 20ms frames (50 packets/sec). The old 40ms choice traded loss
-    // granularity for per-packet overhead, but a dropped 40ms packet is an
-    // audible hole, Opus' inband FEC is built around 20ms frames, and capture
-    // latency halves. Framing overhead is ~8% extra on the wire (base64 per
-    // packet) — well inside the relay server's rate budget (peers x 50/s).
-    private const int AudioLength = (int)(AudioConstants.ClockRate * 0.020f); // 20ms @ 48kHz = 960 samples
-    private float[] cachedAudio = new float[AudioLength];
-    private int cachedLength = 0;
-    private float[] sampleBuffer = new float[AudioLength];
+    private const int AudioLength = (int)(AudioConstants.ClockRate * 0.020f);
+    private readonly float[] _frame = new float[AudioLength];
+    private int _frameFill;
     public float Level => level * volume;
     private float level = 0f;
 
     public void PushAudioData(float[] audioData)
+        => PushAudioData(audioData, 0, audioData?.Length ?? 0);
+
+    public void PushAudioData(float[] audioData, int count)
+        => PushAudioData(audioData, 0, count);
+
+    public void PushAudioData(float[] audioData, int offset, int count)
     {
-        float max = audioData.Max();
-        // Faster decay (0.75f vs old 0.5f) — cuts off silence more aggressively, saving bandwidth
-        level -= (float)audioData.Length / (float)AudioConstants.ClockRate * 0.75f;
+        if (audioData == null || count <= 0 || offset < 0 || offset + count > audioData.Length)
+            return;
+
+        float max = 0f;
+        int end = offset + count;
+        for (int i = offset; i < end; i++)
+        {
+            float abs = Math.Abs(audioData[i]);
+            if (abs > max) max = abs;
+        }
+
+        level -= (float)count / (float)AudioConstants.ClockRate * 0.75f;
         if (level < 0f) level = 0f;
         if (max > level) level = max;
 
-        if (cachedLength + audioData.Length >= AudioLength)
+        if (!_initialized)
         {
-            // Discard old data and send the most recent 40ms.
-            if (AudioLength > audioData.Length)
+            if (!_warnedNull)
             {
-                int cLength = AudioLength - audioData.Length;
-                cachedAudio.AsSpan(cachedLength - cLength, cLength).CopyTo(sampleBuffer);
-                audioData.CopyTo(sampleBuffer.AsSpan(cLength, audioData.Length));
+                _warnedNull = true;
+                InterstellarPlugin.Logger.LogWarning("[Mic] not initialized");
             }
-            else
-            {
-                audioData.AsSpan(audioData.Length - AudioLength, AudioLength).CopyTo(sampleBuffer);
-            }
-            cachedLength = 0;
-        }
-        else
-        {
-            // Not enough data: cache and wait for next call
-            audioData.CopyTo(cachedAudio.AsSpan(cachedLength, audioData.Length));
-            cachedLength += audioData.Length;
+            _frameFill = 0;
             return;
         }
 
-        // VAD gate DISABLED — same reason as WindowsMicrophone
-        if (!_initialized && !_warnedNull)
+        int read = 0;
+        while (read < count)
         {
-            _warnedNull = true;
-            Interstellar.InterstellarPlugin.Logger.LogWarning("[VC:Mic] ManualMicrophone not initialized — audio will NOT be sent.");
-            return;
+            int space = AudioLength - _frameFill;
+            int n = Math.Min(space, count - read);
+            Array.Copy(audioData, offset + read, _frame, _frameFill, n);
+            _frameFill += n;
+            read += n;
+            if (_frameFill == AudioLength)
+            {
+                context?.SendAudio(_frame, AudioLength, 20.0, volume);
+                _frameFill = 0;
+            }
         }
-        context?.SendAudio(sampleBuffer, AudioLength, 20.0, volume);
     }
 }
 
@@ -121,7 +112,7 @@ public class WindowsMicrophone : IMicrophone
     }
 
     private float volume = 1.0f;
-    void IMicrophone.SetVolume(float volume) => this.volume = Math.Clamp(volume, 0.0f, 1.0f);
+    void IMicrophone.SetVolume(float volume) => this.volume = Math.Clamp(volume, 0.0f, 3.0f);
 
     void IMicrophone.Close()
     {
@@ -149,7 +140,6 @@ public class WindowsMicrophone : IMicrophone
         this.deviceNum = 0;
     }
 
-
     void SendAudio(object? sender, WaveInEventArgs e)
     {
         var samples = e.BytesRecorded / 2;
@@ -163,13 +153,10 @@ public class WindowsMicrophone : IMicrophone
             if (abs > max) max = abs;
         }
 
-        // Faster decay (0.75f vs old 0.5f) — cuts off silence more aggressively
         level -= (float)samples / (float)AudioConstants.ClockRate * 0.75f;
         if (level < 0f) level = 0f;
         if (max > level) level = max;
 
-        // VAD gate DISABLED — the 0.008f threshold was dropping 70-90% of frames
-        // on real hardware. Bandwidth savings are not worth cutting off speech.
         context?.SendAudio(sampleBuffer, samples, waveIn.BufferMilliseconds, volume);
     }
 }
