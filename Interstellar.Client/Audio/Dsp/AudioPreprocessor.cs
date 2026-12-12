@@ -139,20 +139,22 @@ internal sealed class AudioPreprocessor
             }
         }
 
+        float echoTarget = 1f;
         if (echoCancellation && !_deviceAec && farEndLevel > 0.004f)
         {
             float near = MathF.Max(_env, _rms * 1.5f);
-            float dominance = farEndLevel / (farEndLevel + near * 1.2f + 1e-6f);
-            float echoTarget = 1f - dominance * 0.90f;
-            if (echoTarget < 0.15f) echoTarget = 0.15f;
-            if (near > farEndLevel * 1.4f) echoTarget = MathF.Max(echoTarget, 0.55f);
+            float ratio = near / MathF.Max(farEndLevel, 1e-4f);
+            float escape = Math.Clamp(ratio - 1f, 0f, 1f);
+            echoTarget = 0.06f + 0.72f * escape;
             target = MathF.Min(target, echoTarget);
         }
 
         float gk = target < _gain ? 0.35f : 0.08f;
         _gain += (target - _gain) * gk;
 
-        if (!_deviceAgc && IsSpeech && _rms > 0.0015f)
+        bool echoDuck = echoTarget < 0.5f;
+
+        if (!_deviceAgc && !echoDuck && IsSpeech && _rms > 0.0015f)
         {
             float desired = Math.Clamp(AgcTargetRms / _rms, AgcMinGain, AgcMaxGain);
             float agcK = desired < _agcGain ? 0.12f : 0.025f;
@@ -164,7 +166,7 @@ internal sealed class AudioPreprocessor
             _agcGain = 1f;
         }
 
-        float appliedGain = _gain * _agcGain;
+        float appliedGain = _gain * (echoDuck ? 1f : _agcGain);
         float postPeak = max * appliedGain;
         float limiterTarget = postPeak > 0.95f ? 0.95f / postPeak : 1f;
         float limiterK = limiterTarget < _limiterGain ? 0.5f : 0.01f;

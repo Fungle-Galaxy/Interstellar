@@ -470,15 +470,23 @@ internal class ServerConnection : IConnectionContext, IDisposable
         }
     }
 
-    void DecodeOpus(int clientId, byte[] opus, uint counter = 0, bool hasCounter = false)
+    void DecodeOpus(int clientId, byte[] opus, int opusLength, uint counter = 0, bool hasCounter = false)
     {
         try
         {
+            // `opus` is the transport's reused scratch buffer, so only the first
+            // `opusLength` bytes are this frame. Opus reads the whole span it is
+            // given (a code-0 packet takes its frame length from the rest of the
+            // packet), so passing the buffer unsliced makes every frame look
+            // corrupt and no audio ever reaches the mixer.
+            if (opus == null || opusLength <= 0 || opusLength > opus.Length) return;
+            var packet = opus.AsSpan(0, opusLength);
+
             var st = _decoders.GetOrAdd(clientId, _ => new VoiceDecoder());
             long now = Environment.TickCount64;
 
             int frame = 0;
-            try { frame = Concentus.Structs.OpusPacketInfo.GetNumSamples(opus, 48000); }
+            try { frame = Concentus.Structs.OpusPacketInfo.GetNumSamples(packet, 48000); }
             catch { }
 
             long elapsed = st.LastArrivalMs == 0 ? 0 : now - st.LastArrivalMs;
@@ -535,7 +543,7 @@ internal class ServerConnection : IConnectionContext, IDisposable
                         bool fecOk = false;
                         try
                         {
-                            int f = dec.Decode(opus, buf, frame, true);
+                            int f = dec.Decode(packet, buf, frame, true);
                             if (f > 0)
                             {
                                 _context.OnAudioFrameReceived(clientId, buf, f);
@@ -560,16 +568,16 @@ internal class ServerConnection : IConnectionContext, IDisposable
                 catch { }
             }
 
-            int n = dec.Decode(opus, buf, buf.Length);
+            int n = dec.Decode(packet, buf, buf.Length);
             if (n > 0) _context.OnAudioFrameReceived(clientId, buf, n);
         }
         catch { if (_decodeErrors.Add(clientId)) InterstellarPlugin.Logger.LogWarning("[Net] decode " + clientId); }
     }
 
-    void OnP2pAudio(int clientId, byte[] opus, uint counter)
+    void OnP2pAudio(int clientId, byte[] opus, int opusLength, uint counter)
     {
         NotePeerAlive(clientId);
-        DecodeOpus(clientId, opus, counter, true);
+        DecodeOpus(clientId, opus, opusLength, counter, true);
     }
 
     void SendP2pSignal(string sid, string json)

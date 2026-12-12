@@ -14,7 +14,7 @@ namespace Interstellar.Network.P2P;
 
 internal sealed class P2pTransport : IDisposable
 {
-    public delegate void AudioHandler(int clientId, byte[] opus, uint counter);
+    public delegate void AudioHandler(int clientId, byte[] opus, int length, uint counter);
     public delegate void SignalHandler(string sid, string json);
 
     private const int TickIntervalMs = 100;
@@ -787,7 +787,7 @@ internal sealed class P2pTransport : IDisposable
             if (s.Disposed) return;
         }
 
-        if (!s.Crypto.TryOpen(data, out var payload, out uint counter)) return;
+        if (!s.Crypto.TryOpen(data, out var payload, out int payloadLength, out uint counter)) return;
 
         lock (_lock)
         {
@@ -813,7 +813,7 @@ internal sealed class P2pTransport : IDisposable
                 Dbg($"[P2P] rx {s.ClientId}");
         }
 
-        try { _onAudio(s.ClientId, payload, counter); }
+        try { _onAudio(s.ClientId, payload, payloadLength, counter); }
         catch { }
     }
 
@@ -1126,7 +1126,7 @@ internal sealed class P2pTransport : IDisposable
             uint flow = (uint)((pkt[2] << 24) | (pkt[3] << 16) | (pkt[4] << 8) | pkt[5]);
             lock (_lock) _byFlow.TryGetValue(flow, out s);
             if (s == null || s.Disposed) return;
-            if (!s.Crypto.TryOpen(pkt, out var payload, out uint counter)) return;
+            if (!s.Crypto.TryOpen(pkt, out var payload, out int payloadLength, out uint counter)) return;
             lock (_lock)
             {
                 if (s.Disposed) return;
@@ -1135,7 +1135,7 @@ internal sealed class P2pTransport : IDisposable
                 if (s.MediaFrames++ == 0)
                     Dbg($"[P2P] rx {s.ClientId} buffered");
             }
-            _onAudio(s.ClientId, payload, counter);
+            _onAudio(s.ClientId, payload, payloadLength, counter);
         }
         catch { }
     }

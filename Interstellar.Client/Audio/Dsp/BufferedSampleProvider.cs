@@ -123,7 +123,7 @@ internal class BufferedSampleProvider : ISampleProvider
                 unchecked(now - _lastWriteTick) > HoldExitIdleMs;
             if (have < need && !stalled)
             {
-                Array.Clear(buffer, offset, count);
+                SampleFill.Clear(buffer, offset, count);
                 return count;
             }
             _hold = false;

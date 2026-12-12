@@ -26,7 +26,12 @@ internal class AudioMixer : ISampleProvider
     {
         if (temp == null || temp.Length < count) temp = new float[count];
         var snapshot = _snapshot;
-        Array.Clear(buffer, offset, count);
+        // The buffer WasapiOut eventually pulls into is a byte[] reinterpreted as
+        // float[] (NAudio's SampleToWaveProvider), so Array.Clear would only zero
+        // count BYTES = a quarter of the frame. The untouched three quarters keep
+        // the previous callback's mix, which is then added to again: a delayed copy
+        // of every frame (echo/ringing) that also keeps getting louder.
+        SampleFill.Clear(buffer, offset, count);
         if (snapshot.Length == 0)
             return count;
 

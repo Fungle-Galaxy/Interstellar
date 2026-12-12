@@ -113,9 +113,16 @@ internal sealed class P2pCrypto : IDisposable
         }
     }
 
-    public bool TryOpen(byte[] pkt, out byte[] payload, out uint counter)
+    /// <summary>
+    /// Open a media frame addressed to this session. <paramref name="payloadLength"/>
+    /// is the number of valid bytes in <paramref name="payload"/>: the buffer is a
+    /// reused per-thread scratch array and is normally longer than the frame, so
+    /// the array length must never be mistaken for the payload length.
+    /// </summary>
+    public bool TryOpen(byte[] pkt, out byte[] payload, out int payloadLength, out uint counter)
     {
         payload = Array.Empty<byte>();
+        payloadLength = 0;
         counter = 0;
         var recv = _recv;
         if (recv == null || pkt == null || _disposed) return false;
@@ -139,11 +146,13 @@ internal sealed class P2pCrypto : IDisposable
 
             try
             {
+                // Slice the scratch buffer down to the frame: the byte[] overload
+                // of AesGcm.Decrypt requires plaintext.Length == ciphertext.Length.
                 recv.Decrypt(
                     nonce,
                     pkt.AsSpan(HeaderLen, cipherLen),
                     pkt.AsSpan(HeaderLen + cipherLen, TagLen),
-                    plain,
+                    plain.AsSpan(0, cipherLen),
                     pkt.AsSpan(0, HeaderLen));
             }
             catch (CryptographicException) { return false; }
@@ -151,6 +160,7 @@ internal sealed class P2pCrypto : IDisposable
 
             CommitCounter(counter);
             payload = plain;
+            payloadLength = cipherLen;
             return true;
         }
     }
